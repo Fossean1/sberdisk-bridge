@@ -29,10 +29,12 @@ max_delete=${SBERDISK_MAX_DELETE:-100}
 dry_run=${DRY_RUN:-0}
 preflight_only=${SBERDISK_PREFLIGHT_ONLY:-0}
 self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-rclone=${RCLONE_SBERDISK_BIN:-$self_dir/../bin/rclone-sberdisk}
+rclone=${SBERDISK_RCLONE:-$self_dir/rclone-sberdisk}
 log_dir=${SBERDISK_LOG_DIR:-$HOME/Library/Logs/sberdisk-bridge}
 log=$log_dir/backup.log
 lock=${TMPDIR:-/tmp}/sberdisk-backup.lock
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/sberdisk-bridge
+state=$state_dir/last-sync-start
 marker=$source_dir/.sberdisk-backup-root
 
 fail() {
@@ -93,6 +95,20 @@ fi
 backup_dir=${SBERDISK_BACKUP_DIR:-$remote:versions/$(date +%Y-%m-%dT%H%M%S)}
 [ "$backup_dir" != "$remote" ] || fail "backup dir must differ from the remote root"
 
+# Remember when this run started. A file edited during the scan, after its own
+# upload, can have an mtime within the 1 s precision of its upload time and be
+# skipped by --update forever. The recent pass below re-uploads everything
+# modified since the previous run started, which closes that window.
+prev_start=""
+if [ -f "$state" ]; then
+	prev_start=$(cat "$state" 2>/dev/null || true)
+fi
+mkdir -p "$state_dir"
+if [ "$dry_run" != "1" ]; then
+	printf '%s\n' "$(date +%s)" > "$state"
+	chmod 600 "$state" 2>/dev/null || true
+fi
+
 set -- sync "$real_source" "$remote" \
 	--update \
 	--backup-dir "$backup_dir" \
@@ -107,7 +123,7 @@ set -- sync "$real_source" "$remote" \
 	--exclude ".Trashes/**" \
 	--exclude ".Spotlight-V100/**" \
 	--exclude ".fseventsd/**" \
-	--exclude "$RECYCLE.BIN/**" \
+	--exclude '$RECYCLE.BIN/**' \
 	--exclude "System Volume Information/**" \
 	--log-file "$log" \
 	--log-level INFO \
@@ -119,4 +135,38 @@ fi
 
 echo "backup-sync: $real_source -> $remote; previous versions -> $backup_dir"
 echo "backup-sync: log $log"
-exec "$rclone" "$@"
+
+set +e
+"$rclone" "$@"
+status=$?
+set -e
+
+[ "$status" -eq 0 ] || exit "$status"
+
+if [ "${SBERDISK_RECENT_PASS:-1}" = "1" ] && [ -n "$prev_start" ]; then
+	age=$(( $(date +%s) - prev_start + 5 ))
+	[ "$age" -gt 0 ] || age=5
+
+	set -- copy "$real_source" "$remote" \
+		--ignore-times \
+		--max-age "${age}s" \
+		--backup-dir "$backup_dir/recent" \
+		--exclude "/.sberdisk-backup-root" \
+		--exclude ".DS_Store" \
+		--exclude "._*" \
+		--exclude ".Trashes/**" \
+		--exclude ".Spotlight-V100/**" \
+		--exclude ".fseventsd/**" \
+		--exclude '$RECYCLE.BIN/**' \
+		--exclude "System Volume Information/**" \
+		--log-file "$log" \
+		--log-level INFO \
+		--stats 0
+
+	if [ "$dry_run" = "1" ]; then
+		set -- "$@" --dry-run
+	fi
+
+	echo "backup-sync: recent pass for files changed since the previous run"
+	"$rclone" "$@"
+fi
