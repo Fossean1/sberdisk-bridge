@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Cookie is the only session cookie the fake accepts.
@@ -38,6 +39,7 @@ type item struct {
 	Size        int64  `json:"bytes"`
 	IsFolder    bool   `json:"isFolder"`
 	DownloadURL string `json:"downloadUrl,omitempty"`
+	UploadedAt  string `json:"uploadAt,omitempty"`
 
 	data []byte
 }
@@ -180,7 +182,8 @@ func (s *Server) addParents(dir string) int64 {
 
 func (s *Server) add(p string, folder bool, data []byte) *item {
 	s.nextID++
-	it := &item{ID: s.nextID, Name: path.Base(p), Dir: path.Dir(p), IsFolder: folder, Size: int64(len(data)), data: data}
+	it := &item{ID: s.nextID, Name: path.Base(p), Dir: path.Dir(p), IsFolder: folder, Size: int64(len(data)), data: data,
+		UploadedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 
 	if !folder {
 		it.DownloadURL = s.srv.URL + "/download/file/" + strconv.FormatInt(it.ID, 10) + "?purpose=download"
@@ -464,6 +467,7 @@ func (s *Server) transfer(from, toDir string, isCopy bool) string {
 			c.ID = s.nextID
 			c.Dir = path.Dir(nq)
 			c.data = append([]byte(nil), sub.data...)
+			c.UploadedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
 			if !c.IsFolder {
 				c.DownloadURL = s.srv.URL + "/download/file/" + strconv.FormatInt(c.ID, 10) + "?purpose=download"
