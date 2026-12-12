@@ -80,6 +80,20 @@ No password is ever used.`,
 			Advanced: true,
 			Hide:     fs.OptionHideConfigurator,
 		}, {
+			Name: "use_upload_time",
+			Help: `Report the upload time as the modification time.
+
+The service does not keep a file's original modification time. Without this
+option rclone compares files by size only, so a change that keeps the size is
+not seen. With it, rclone sync --update compares the local modification
+time with the time the object was uploaded: an unchanged file has an older
+local time and is skipped, a changed file has a newer one and is uploaded.
+
+Do not use plain rclone sync with this option: every file would look
+changed because its upload time is newer than its local modification time.`,
+			Default:  false,
+			Advanced: true,
+		}, {
 			Name:     config.ConfigEncoding,
 			Help:     config.ConfigEncodingHelp,
 			Advanced: true,
@@ -101,6 +115,8 @@ type Options struct {
 	APIURL    string               `config:"api_url"`
 	UploadURL string               `config:"upload_url"`
 	Enc       encoder.MultiEncoder `config:"encoding"`
+	// UseUploadTime reports the upload time as ModTime with 1 s precision.
+	UseUploadTime bool `config:"use_upload_time"`
 }
 
 // Fs is a SberDisk remote.
@@ -257,8 +273,15 @@ func (f *Fs) Root() string { return f.root }
 // String describes the remote.
 func (f *Fs) String() string { return fmt.Sprintf("SberDisk root '%s'", f.root) }
 
-// Precision of modification times: the service keeps only the upload time.
-func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
+// Precision of modification times. The service keeps only the upload time;
+// unless use_upload_time is set, rclone falls back to comparing sizes.
+func (f *Fs) Precision() time.Duration {
+	if f.opt.UseUploadTime {
+		return time.Second
+	}
+
+	return fs.ModTimeNotSupported
+}
 
 // Hashes are not provided by the service.
 func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
