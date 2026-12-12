@@ -1,0 +1,46 @@
+#!/bin/sh
+# rclone-sberdisk — run the fork's rclone with an isolated config and a session
+# cookie that never has to live in rclone.conf.
+#
+# The cookie is taken from one of, in order:
+#   1. RCLONE_CONFIG_SBERDISK_COOKIE (rclone's own environment override)
+#   2. SBERDISK_COOKIE
+#   3. the macOS Keychain item written by scripts/sberdisk-session
+#
+# The configuration is kept apart from a normal rclone installation:
+#   ~/.config/rclone-sberdisk/rclone.conf
+# and so is the cache:
+#   ~/Library/Caches/rclone-sberdisk
+#
+# Override the paths with RCLONE_SBERDISK_CONFIG_DIR, RCLONE_SBERDISK_CACHE_DIR
+# or the binary with RCLONE_SBERDISK_BIN.
+set -eu
+
+self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+bin=${RCLONE_SBERDISK_BIN:-$self_dir/../bin/rclone-sberdisk}
+config_dir=${RCLONE_SBERDISK_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-sberdisk}
+cache_dir=${RCLONE_SBERDISK_CACHE_DIR:-$HOME/Library/Caches/rclone-sberdisk}
+config=$config_dir/rclone.conf
+service=${SBERDISK_KEYCHAIN_SERVICE:-sberdisk-bridge}
+account=${SBERDISK_KEYCHAIN_ACCOUNT:-session-cookie}
+
+if [ ! -x "$bin" ]; then
+	echo "rclone-sberdisk: $bin not found; build it with: (cd rclone && go build -o ../bin/rclone-sberdisk ./cmd/rclone-sberdisk)" >&2
+	exit 1
+fi
+
+if [ -z "${RCLONE_CONFIG_SBERDISK_COOKIE:-}" ]; then
+	if [ -n "${SBERDISK_COOKIE:-}" ]; then
+		export RCLONE_CONFIG_SBERDISK_COOKIE="$SBERDISK_COOKIE"
+	elif command -v /usr/bin/security >/dev/null 2>&1 &&
+		cookie=$(/usr/bin/security find-generic-password -s "$service" -a "$account" -w 2>/dev/null); then
+		export RCLONE_CONFIG_SBERDISK_COOKIE="$cookie"
+		unset cookie
+	fi
+fi
+
+umask 077
+mkdir -p "$config_dir" "$cache_dir"
+chmod 700 "$config_dir" "$cache_dir" 2>/dev/null || true
+
+exec "$bin" --config "$config" --cache-dir "$cache_dir" "$@"

@@ -1,0 +1,80 @@
+#!/bin/sh
+# sberdisk-session — keep the SberDisk session cookie in the macOS Keychain.
+#
+# The cookie is a browser session cookie with full access to the disk. It is
+# never printed, written to a file or passed on the command line, and never
+# belongs in shell history.
+#
+#   scripts/sberdisk-session login    # paste the Cookie header at the prompt
+#   scripts/sberdisk-session status
+#   scripts/sberdisk-session logout
+#
+# SBERDISK_KEYCHAIN_SERVICE and SBERDISK_KEYCHAIN_ACCOUNT are only for tests.
+set -eu
+
+service=${SBERDISK_KEYCHAIN_SERVICE:-sberdisk-bridge}
+account=${SBERDISK_KEYCHAIN_ACCOUNT:-session-cookie}
+security=/usr/bin/security
+
+usage() {
+	cat >&2 <<'EOF'
+usage: sberdisk-session login|status|logout
+  login   read the Cookie header with echo off and save it in the Keychain
+  status  report whether a session is saved (never prints it)
+  logout  delete the saved session from the Keychain
+EOF
+	exit 2
+}
+
+case ${1:-} in
+login)
+	printf 'Paste the Cookie header from a logged-in browser (input is hidden): ' >&2
+	if [ -t 0 ]; then
+		stty -echo
+	fi
+	IFS= read -r cookie || true
+	if [ -t 0 ]; then
+		stty echo
+		printf '\n' >&2
+	fi
+
+	if [ -z "${cookie:-}" ]; then
+		echo "sberdisk-session: empty cookie, nothing saved" >&2
+		exit 1
+	fi
+
+	case "$cookie" in
+	*=*) ;;
+	*)
+		echo "sberdisk-session: that does not look like a Cookie header (no '='); nothing saved" >&2
+		exit 1
+		;;
+	esac
+
+	if ! "$security" add-generic-password -U -s "$service" -a "$account" -w "$cookie" >/dev/null; then
+		echo "sberdisk-session: could not write the Keychain item" >&2
+		exit 1
+	fi
+
+	unset cookie
+	echo "sberdisk-session: saved in the Keychain (service '$service', account '$account')"
+	;;
+status)
+	if "$security" find-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
+		echo "sberdisk-session: a session is saved"
+	else
+		echo "sberdisk-session: no session saved"
+		exit 1
+	fi
+	;;
+logout)
+	if "$security" delete-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
+		echo "sberdisk-session: deleted"
+	else
+		echo "sberdisk-session: no session to delete"
+	fi
+	;;
+*)
+	usage
+	;;
+esac

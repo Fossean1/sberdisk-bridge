@@ -1,0 +1,122 @@
+#!/bin/sh
+# backup-sync — one-way, encrypted backup of a mounted disk to SberDisk.
+#
+# It is deliberately a thin wrapper around rclone: no custom upload engine, no
+# custom cryptography. It refuses to run when the disk does not look like the
+# expected backup disk, when another run holds the lock, or when the source is
+# the system disk or the home directory.
+#
+# Required environment:
+#   SBERDISK_SOURCE       mount point, e.g. /Volumes/Backup
+#   SBERDISK_HDD_UUID     Volume UUID of that disk (diskutil info)
+#   SBERDISK_MARKER_ID    contents of $SBERDISK_SOURCE/.sberdisk-backup-root
+#   SBERDISK_REMOTE       encrypted rclone remote, e.g. sbercrypt:mirror
+#
+# Optional:
+#   SBERDISK_BACKUP_DIR   where previous versions go (default: <remote>:versions/<timestamp>)
+#   SBERDISK_MAX_DELETE   maximum deletions per run (default 100)
+#   DRY_RUN=1             show what would happen, change nothing
+#   SBERDISK_PREFLIGHT_ONLY=1  stop after the local checks (tests)
+#
+# The rclone config must set use_upload_time = true; sync always uses --update.
+set -eu
+
+source_dir=${SBERDISK_SOURCE:-}
+want_uuid=${SBERDISK_HDD_UUID:-}
+want_marker=${SBERDISK_MARKER_ID:-}
+remote=${SBERDISK_REMOTE:-}
+max_delete=${SBERDISK_MAX_DELETE:-100}
+dry_run=${DRY_RUN:-0}
+preflight_only=${SBERDISK_PREFLIGHT_ONLY:-0}
+self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+rclone=${RCLONE_SBERDISK_BIN:-$self_dir/../bin/rclone-sberdisk}
+log_dir=${SBERDISK_LOG_DIR:-$HOME/Library/Logs/sberdisk-bridge}
+log=$log_dir/backup.log
+lock=${TMPDIR:-/tmp}/sberdisk-backup.lock
+marker=$source_dir/.sberdisk-backup-root
+
+fail() {
+	echo "backup-sync: $*" >&2
+	exit 1
+}
+
+[ -n "$source_dir" ] || fail "SBERDISK_SOURCE is not set"
+[ -n "$want_uuid" ] || fail "SBERDISK_HDD_UUID is not set"
+[ -n "$want_marker" ] || fail "SBERDISK_MARKER_ID is not set"
+[ -n "$remote" ] || fail "SBERDISK_REMOTE is not set"
+
+case "$remote" in
+*:*) ;;
+*) fail "SBERDISK_REMOTE must be an rclone remote (name:path)" ;;
+esac
+
+[ -d "$source_dir" ] || fail "source $source_dir is not mounted"
+[ ! -L "$source_dir" ] || fail "source $source_dir is a symlink"
+
+# Never treat the system disk or the home directory as the backup source.
+real_source=$(CDPATH= cd -- "$source_dir" && pwd -P)
+[ "$real_source" != "/" ] || fail "refusing to use / as the source"
+case "$real_source" in
+"$HOME" | "$HOME"/*) fail "refusing to use the home directory as the source" ;;
+esac
+
+[ -f "$marker" ] || fail "marker $marker is missing; is this the backup disk?"
+marker_id=$(cat "$marker")
+[ "$marker_id" = "$want_marker" ] || fail "marker id does not match; wrong disk"
+
+# Identify the volume by UUID, not by its name or mount point.
+if [ "${SBERDISK_SKIP_UUID:-0}" != "1" ]; then
+	actual_uuid=$(diskutil info -plist "$source_dir" 2>/dev/null | plutil -extract VolumeUUID raw -o - - 2>/dev/null || true)
+	if [ -z "$actual_uuid" ]; then
+		actual_uuid=$(diskutil info "$source_dir" 2>/dev/null | awk -F': *' '/Volume UUID/ {print $2; exit}')
+	fi
+	[ -n "$actual_uuid" ] || fail "cannot read the volume UUID of $source_dir"
+	[ "$actual_uuid" = "$want_uuid" ] || fail "volume UUID $actual_uuid does not match $want_uuid"
+fi
+
+umask 077
+mkdir -p "$log_dir"
+
+# One run at a time; shlock removes a lock left by a dead process.
+if ! /usr/bin/shlock -f "$lock" -p "$$" 2>/dev/null; then
+	fail "another backup is running (lock $lock)"
+fi
+trap 'rm -f "$lock"' EXIT INT TERM
+
+[ -x "$rclone" ] || fail "$rclone not found; build it first"
+
+if [ "$preflight_only" = "1" ]; then
+	echo "backup-sync: preflight OK (source $real_source, remote $remote)"
+	exit 0
+fi
+
+backup_dir=${SBERDISK_BACKUP_DIR:-$remote:versions/$(date +%Y-%m-%dT%H%M%S)}
+[ "$backup_dir" != "$remote" ] || fail "backup dir must differ from the remote root"
+
+set -- sync "$real_source" "$remote" \
+	--update \
+	--backup-dir "$backup_dir" \
+	--max-delete "$max_delete" \
+	--create-empty-src-dirs \
+	--transfers "${SBERDISK_TRANSFERS:-4}" \
+	--checkers "${SBERDISK_CHECKERS:-4}" \
+	--tpslimit "${SBERDISK_TPSLIMIT:-4}" \
+	--exclude "/.sberdisk-backup-root" \
+	--exclude ".DS_Store" \
+	--exclude "._*" \
+	--exclude ".Trashes/**" \
+	--exclude ".Spotlight-V100/**" \
+	--exclude ".fseventsd/**" \
+	--exclude "$RECYCLE.BIN/**" \
+	--exclude "System Volume Information/**" \
+	--log-file "$log" \
+	--log-level INFO \
+	--stats 1m
+
+if [ "$dry_run" = "1" ]; then
+	set -- "$@" --dry-run
+fi
+
+echo "backup-sync: $real_source -> $remote; previous versions -> $backup_dir"
+echo "backup-sync: log $log"
+exec "$rclone" "$@"
