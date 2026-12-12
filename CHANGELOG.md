@@ -8,6 +8,13 @@ request titles and labels.
 
 ## [Unreleased]
 
+### Added
+- rclone backend option `use_upload_time` (default off): report the upload time as the modification time, so `rclone sync --update` detects a file whose content changed but whose size did not. Covered by plain and crypt tests, including `--backup-dir`.
+- An encrypted-backup audit and runbook in `docs/audit-2026-12.md` and `docs/backup.md`, and Keychain/isolation scripts `scripts/sberdisk-session`, `scripts/rclone-sberdisk` and `scripts/backup-sync`.
+
+### Fixed
+- Dependency vulnerabilities reachable from the rclone command: `github.com/pkg/sftp` v1.13.11 -> v1.13.13 (GO-2026-7077) and `golang.org/x/net` v0.62.0 -> v0.64.0 (GO-2026-7051).
+
 ## [0.6.2] — 2026-11-28
 
 ### Added
