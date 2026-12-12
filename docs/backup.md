@@ -132,6 +132,15 @@ rclone-sberdisk sync /Volumes/Backup sbercrypt:mirror \
 Do not omit --update. Do not use plain sync with use_upload_time: every file
 would look changed because its upload time is newer than its local mtime.
 
+After a successful sync the script runs a recent pass: rclone copy with
+--ignore-times and --max-age equal to the time since the previous run started.
+This catches a file edited during the scan after it was uploaded, whose mtime is
+within the one-second upload-time precision and which --update would otherwise
+skip forever. The previous content of that file goes to <backup-dir>/recent.
+The start time is kept in ~/.local/state/sberdisk-bridge/last-sync-start. Set
+SBERDISK_RECENT_PASS=0 only if you accept that edge case. The pass may re-upload
+files edited during the previous scan once; it never deletes anything.
+
 ## Version history and restore
 
 --backup-dir keeps replaced and deleted objects in a dated folder on the same
@@ -179,7 +188,9 @@ must not share a crypt password or a config file.
   reserved by the service for several minutes, so the backend uses a temporary
   name; a retry is safe but not incremental.
 - No hashes, so sync and check are size/mtime based. use_upload_time plus
-  --update catches normal edits, not an edit that keeps an old mtime.
+  --update catches normal edits; the wrapper's recent pass closes the
+  same-second window, but an edit that deliberately keeps an old mtime is still
+  missed.
 - Rate limit 4 requests/second; initial upload of tens of thousands of files
   takes hours. Run it overnight and do not raise the limit without measuring.
 - The API is undocumented and can change; the project is alpha. Keep the fork
