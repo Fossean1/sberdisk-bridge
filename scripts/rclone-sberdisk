@@ -3,7 +3,9 @@
 # cookie that never has to live in rclone.conf.
 #
 # The cookie is taken from one of, in order:
-#   1. RCLONE_CONFIG_SBERDISK_COOKIE (rclone's own environment override)
+#   1. RCLONE_CONFIG_<REMOTE>_COOKIE for the SberDisk remote (rclone's own
+#      environment override; the remote name defaults to "sberdisk" and can be
+#      changed with RCLONE_SBERDISK_COOKIE_REMOTE)
 #   2. SBERDISK_COOKIE
 #   3. the macOS Keychain item written by scripts/sberdisk-session
 #
@@ -29,13 +31,25 @@ if [ ! -x "$bin" ]; then
 	exit 1
 fi
 
-if [ -z "${RCLONE_CONFIG_SBERDISK_COOKIE:-}" ]; then
+remote_name=${RCLONE_SBERDISK_COOKIE_REMOTE:-sberdisk}
+remote_upper=$(printf '%s' "$remote_name" | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+cookie_env="RCLONE_CONFIG_${remote_upper}_COOKIE"
+
+# rclone environment overrides are per remote name, so inject the cookie under
+# the name this config actually uses (default: sberdisk).
+eval "existing_cookie=\${$cookie_env:-}"
+if [ -z "$existing_cookie" ]; then
+	cookie_value=""
 	if [ -n "${SBERDISK_COOKIE:-}" ]; then
-		export RCLONE_CONFIG_SBERDISK_COOKIE="$SBERDISK_COOKIE"
+		cookie_value="$SBERDISK_COOKIE"
 	elif command -v /usr/bin/security >/dev/null 2>&1 &&
-		cookie=$(/usr/bin/security find-generic-password -s "$service" -a "$account" -w 2>/dev/null); then
-		export RCLONE_CONFIG_SBERDISK_COOKIE="$cookie"
-		unset cookie
+		cookie_value=$(/usr/bin/security find-generic-password -s "$service" -a "$account" -w 2>/dev/null); then
+		:
+	fi
+
+	if [ -n "$cookie_value" ]; then
+		export "$cookie_env=$cookie_value"
+		unset cookie_value
 	fi
 fi
 
