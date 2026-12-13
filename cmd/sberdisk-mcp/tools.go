@@ -114,6 +114,15 @@ func (s *server) resolve(p string) (string, error) {
 		p = s.cfg.root + "/" + p
 	}
 
+	// A ".." segment in a tool-supplied path is an escape attempt from the
+	// root; report it as outside-root rather than a generic invalid path
+	// (CleanPath rejects dot-dot segments before resolving them).
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: %s (root is %s)", errOutsideRoot, p, s.cfg.root)
+		}
+	}
+
 	p, err := sberdisk.CleanPath(p)
 	if err != nil {
 		return "", err
