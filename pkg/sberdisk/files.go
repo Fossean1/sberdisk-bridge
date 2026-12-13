@@ -54,13 +54,14 @@ func CleanPath(p string) (string, error) {
 		}
 	}
 
-	p = path.Clean(p)
-
+	// Reject ".." and its lookalikes before Clean: Clean would silently
+	// resolve them away ("/a/../b" -> "/b"), hiding the attempt, and a name
+	// that reaches the service as ".." (Rename) provoked a 403 block live.
 	if slices.ContainsFunc(strings.Split(p, "/"), looksLikeDotDot) {
 		return "", fmt.Errorf("%w: %q has a name that looks like \"..\"", ErrInvalidPath, p)
 	}
 
-	return p, nil
+	return path.Clean(p), nil
 }
 
 // dotLookalikes maps characters that look like a full stop to ".".
@@ -71,7 +72,7 @@ var dotLookalikes = strings.NewReplacer("\uff0e", ".", "\u2024", ".", "\ufe52", 
 // dots) got HTTP 403 and then every request got 403 for minutes, so such
 // names are refused before they reach the service.
 func looksLikeDotDot(name string) bool {
-	return name != ".." && dotLookalikes.Replace(name) == ".."
+	return dotLookalikes.Replace(name) == ".."
 }
 
 // List returns the items in the folder dir.
