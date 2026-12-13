@@ -917,7 +917,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 	}
 
 	// Move the old version aside instead of trashing it: trashing first
-	// (the old behaviour) left the path empty if publishing the new file
+	// (the old behavior) left the path empty if publishing the new file
 	// then failed, with the old version only in the service trash. Renaming
 	// aside keeps it addressable; it is trashed only once the new file is
 	// in place, and restored if the publish rename fails.
@@ -934,7 +934,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 		if rbErr := f.client.Rename(ctx, o.item.ID, base); rbErr != nil {
 			// A later Put recovers via recoverRemote (backup object still
 			// in the folder, base missing).
-			return fmt.Errorf("rename %s into place: %w (rollback of old version from %s: %v)", tmp, err, backupPath, rbErr)
+			return fmt.Errorf("rename %s into place: %w (rollback of old version from %s: %w)", tmp, err, backupPath, rbErr)
 		}
 
 		_ = f.trash(ctx, uploaded.item.ID)
@@ -1045,36 +1045,47 @@ func (f *Fs) recoverRemote(ctx context.Context, remote string) error {
 	}
 
 	for _, it := range items {
-		if it.Name == base {
-			continue
+		restored, err := f.recoverOne(ctx, it, abs, base, baseExists)
+		if err != nil {
+			return err
 		}
 
-		if bakBase, ok := tempBaseOf(it.Name, "~bak-"); ok && bakBase == base {
-			if !baseExists {
-				if err := f.client.Rename(ctx, it.ID, base); err != nil {
-					return fmt.Errorf("recover %s from %s: %w", abs, it.Name, err)
-				}
-
-				baseExists = true
-
-				continue
-			}
-
-			if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
-				return fmt.Errorf("trash leftover backup %s: %w", it.Name, err)
-			}
-
-			continue
-		}
-
-		if partBase, ok := tempBaseOf(it.Name, ".partial-"); ok && partBase == base {
-			if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
-				return fmt.Errorf("trash leftover partial %s: %w", it.Name, err)
-			}
-		}
+		baseExists = baseExists || restored
 	}
 
 	return nil
+}
+
+// recoverOne handles one directory item during recovery and reports whether
+// the final name exists afterwards (it renamed a backup object back).
+func (f *Fs) recoverOne(ctx context.Context, it sberdisk.Item, abs, base string, baseExists bool) (bool, error) {
+	if it.Name == base {
+		return true, nil
+	}
+
+	if bakBase, ok := tempBaseOf(it.Name, "~bak-"); ok && bakBase == base {
+		if !baseExists {
+			if err := f.client.Rename(ctx, it.ID, base); err != nil {
+				return false, fmt.Errorf("recover %s from %s: %w", abs, it.Name, err)
+			}
+
+			return true, nil
+		}
+
+		if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
+			return false, fmt.Errorf("trash leftover backup %s: %w", it.Name, err)
+		}
+
+		return false, nil
+	}
+
+	if partBase, ok := tempBaseOf(it.Name, ".partial-"); ok && partBase == base {
+		if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
+			return false, fmt.Errorf("trash leftover partial %s: %w", it.Name, err)
+		}
+	}
+
+	return false, nil
 }
 
 func randomSuffix() string {

@@ -580,7 +580,7 @@ func TestSyncUpdateMissesPreservedMtime(t *testing.T) {
 
 	if got := readObject(t, dst, "a.bin"); got != "BBBB" {
 		// Known limitation, see issue #8. If this starts passing, update the
-		// audit and prefer the new behaviour.
+		// audit and prefer the new behavior.
 		t.Logf("known limitation: preserved-mtime same-size edit missed, cloud still %q", got)
 	}
 

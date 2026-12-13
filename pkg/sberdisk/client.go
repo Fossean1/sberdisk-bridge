@@ -13,11 +13,11 @@ package sberdisk
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -149,6 +149,28 @@ var (
 	maxGetRetries  = 3
 )
 
+// jitter returns a random delay in [0, bound] (crypto/rand; it only spreads
+// retries, but there is no reason to use a weak generator).
+func jitter(bound time.Duration) time.Duration {
+	if bound <= 0 {
+		return 0
+	}
+
+	var b [8]byte
+	if _, err := crand.Read(b[:]); err != nil {
+		return 0
+	}
+
+	n := int64(b[0])<<56 | int64(b[1])<<48 | int64(b[2])<<40 | int64(b[3])<<32 |
+		int64(b[4])<<24 | int64(b[5])<<16 | int64(b[6])<<8 | int64(b[7])
+
+	if n < 0 {
+		n = -n
+	}
+
+	return time.Duration(n % (int64(bound) + 1))
+}
+
 // retryWait returns how long to wait before the next attempt: the service's
 // Retry-After when present, else exponential backoff with jitter.
 func retryWait(err error, attempt int) time.Duration {
@@ -162,14 +184,14 @@ func retryWait(err error, attempt int) time.Duration {
 		wait = retryBaseDelay
 	}
 
-	return wait + time.Duration(rand.Int64N(int64(retryBaseDelay)+1))
+	return wait + jitter(retryBaseDelay)
 }
 
 // send waits for the rate limiter, performs the request and converts non-2xx
 // responses into *APIError. The caller must close the response body.
 //
 // GET requests are retried a bounded number of times on rate limiting and
-// 5xx (honouring Retry-After); other methods are never retried here because
+// 5xx (honoring Retry-After); other methods are never retried here because
 // upload sessions are not idempotent — callers get ErrRateLimited instead.
 func (c *Client) send(req *http.Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
