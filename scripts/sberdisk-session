@@ -15,6 +15,7 @@ set -eu
 service=${SBERDISK_KEYCHAIN_SERVICE:-sberdisk-bridge}
 account=${SBERDISK_KEYCHAIN_ACCOUNT:-session-cookie}
 security=/usr/bin/security
+perl=/usr/bin/perl
 
 usage() {
 	cat >&2 <<'EOF'
@@ -28,38 +29,60 @@ EOF
 
 case ${1:-} in
 login)
-	printf 'Paste the Cookie header from a logged-in browser (input is hidden): ' >&2
-	if [ -t 0 ]; then
-		stty -echo
-	fi
-	IFS= read -r cookie || true
-	if [ -t 0 ]; then
-		stty echo
-		printf '\n' >&2
-	fi
+	if [ -x "$perl" ]; then
+		printf 'Paste the Cookie header from a logged-in browser (input is hidden): ' >&2
+		if [ -t 0 ]; then
+			stty -echo
+		fi
+		IFS= read -r cookie || true
+		if [ -t 0 ]; then
+			stty echo
+			printf '\n' >&2
+		fi
 
-	if [ -z "${cookie:-}" ]; then
-		echo "sberdisk-session: empty cookie, nothing saved" >&2
-		exit 1
+		if [ -z "${cookie:-}" ]; then
+			echo "sberdisk-session: empty cookie, nothing saved" >&2
+			exit 1
+		fi
+
+		case "$cookie" in
+		*=*) ;;
+		*)
+			echo "sberdisk-session: that does not look like a Cookie header (no '='); nothing saved" >&2
+			exit 1
+			;;
+		esac
+
+		# security(1) does not take a piped -w prompt from stdin when the
+		# process has a controlling terminal: it opens /dev/tty (getpass(3)
+		# style), so a plain pipe was ignored and security asked again
+		# ("password data for new item:", then "retype password for new
+		# item:"), storing whatever was typed at those prompts instead of
+		# the cookie read above. Detach security from the controlling
+		# terminal first (fork + setsid; macOS has no setsid(1), hence
+		# perl) so it falls back to the stdin pipe. The cookie travels
+		# only on that pipe, never in argv (where ps could show it to
+		# another process of the same user).
+		if ! printf '%s\n%s\n' "$cookie" "$cookie" |
+			"$perl" -e 'use POSIX; my $pid = fork(); die "fork failed\n" unless defined $pid; if ($pid == 0) { POSIX::setsid() or exit 127; exec { $ARGV[0] } @ARGV; exit 127; } waitpid($pid, 0); my $status = $?; exit(($status & 127) == 0 ? $status >> 8 : 1);' -- \
+			"$security" add-generic-password -U -s "$service" -a "$account" -w >/dev/null 2>&1; then
+			echo "sberdisk-session: could not write the Keychain item" >&2
+			exit 1
+		fi
+
+		unset cookie
+	else
+		# No perl to detach security from the terminal: let security ask
+		# itself. It prompts on /dev/tty twice ("password data for new
+		# item:", then "retype password for new item:"); enter the same
+		# Cookie header both times. The cookie is not read by this script
+		# and never appears in argv.
+		printf 'security(1) will now prompt for the Cookie header twice (input is hidden); enter the same value both times.\n' >&2
+		if ! "$security" add-generic-password -U -s "$service" -a "$account" -w; then
+			echo "sberdisk-session: could not write the Keychain item" >&2
+			exit 1
+		fi
 	fi
-
-	case "$cookie" in
-	*=*) ;;
-	*)
-		echo "sberdisk-session: that does not look like a Cookie header (no '='); nothing saved" >&2
-		exit 1
-		;;
-	esac
-
-	# security(1) prompts twice on stdin, so the cookie never appears in
-	# argv (where ps could show it to another process of the same user).
-	if ! printf '%s\n%s\n' "$cookie" "$cookie" |
-		"$security" add-generic-password -U -s "$service" -a "$account" -w >/dev/null 2>&1; then
-		echo "sberdisk-session: could not write the Keychain item" >&2
-		exit 1
-	fi
-
-	unset cookie
 	echo "sberdisk-session: saved in the Keychain (service '$service', account '$account')"
 	;;
 status)
