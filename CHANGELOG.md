@@ -9,6 +9,7 @@ request titles and labels.
 ## [Unreleased]
 
 ### Added
+- Live-matrix report `docs/live-matrix-2026-12-14.md`: fake-service evidence that `--update` misses preserved-mtime changes (including size changes), plain sync re-uploads everything, streaming needs no SSD spool for known-size files, and a persistent local checksum index design (issue #8, not implemented). Live SberDisk tests remain pending a Keychain session.
 - rclone backend option `use_upload_time` (default off): report the upload time as the modification time, so `rclone sync --update` detects a file whose content changed but whose size did not. Covered by plain and crypt tests, including `--backup-dir`.
 - An encrypted-backup audit and runbook in `docs/audit-2026-12.md` and `docs/backup.md`, and Keychain/isolation scripts `scripts/sberdisk-session`, `scripts/rclone-sberdisk` and `scripts/backup-sync`. The guarded wrapper adds a recent pass that closes the one-second window for an edit made during the scan.
 
