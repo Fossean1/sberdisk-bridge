@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// listPageSize is the page size used when listing folders.
-const listPageSize = 100
+// listPageSize is kept for tests that size fixtures by page.
+const listPageSize = DefaultListPageSize
 
 // Item is a file or folder on the disk.
 type Item struct {
@@ -86,7 +86,7 @@ func (c *Client) List(ctx context.Context, dir string) ([]Item, error) {
 
 	for page := 1; ; page++ {
 		q := url.Values{
-			"cnt":    {strconv.Itoa(listPageSize)},
+			"cnt":    {strconv.Itoa(c.pageSize)},
 			"page":   {strconv.Itoa(page)},
 			"parent": {dir},
 		}
@@ -101,7 +101,7 @@ func (c *Client) List(ctx context.Context, dir string) ([]Item, error) {
 
 		items = append(items, resp.Data...)
 
-		if len(resp.Data) < listPageSize {
+		if len(resp.Data) < c.pageSize {
 			return items, nil
 		}
 	}

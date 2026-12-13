@@ -126,7 +126,7 @@ The actual command is equivalent to:
 ~~~sh
 rclone-sberdisk sync /Volumes/Backup sbercrypt:mirror \
   --update --backup-dir sbercrypt:mirror-versions/2026-12-13T010203 \
-  --max-delete 100 --create-empty-src-dirs --transfers 4 --checkers 4 --tpslimit 4
+  --max-delete 100 --create-empty-src-dirs --transfers 4 --checkers 4
 ~~~
 
 Do not omit --update. Do not use plain sync with use_upload_time: every file

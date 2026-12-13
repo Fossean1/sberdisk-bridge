@@ -40,6 +40,10 @@ const (
 	DefaultBurst             = 4
 	defaultTimeout           = 60 * time.Second
 	userAgent                = "sberdisk-bridge (unofficial; +https://github.com/sergio-zerg/sberdisk-bridge)"
+	// DefaultListPageSize is the /files page size unless overridden with
+	// WithListPageSize. The service accepted 100 in live observations; a
+	// larger value must be probed live before it is relied on.
+	DefaultListPageSize = 100
 )
 
 // Client is a SberDisk API client. It is safe for concurrent use.
@@ -49,6 +53,7 @@ type Client struct {
 	uploadURL  string
 	cookie     string
 	limiter    *rate.Limiter
+	pageSize   int
 }
 
 // Option configures a Client.
@@ -64,6 +69,17 @@ func WithBaseURLs(apiURL, uploadURL string) Option {
 	return func(c *Client) {
 		c.apiURL = apiURL
 		c.uploadURL = uploadURL
+	}
+}
+
+// WithListPageSize sets the /files listing page size (cnt). The service's
+// accepted maximum is not documented; 100 is the observed default. A
+// non-positive size keeps the default.
+func WithListPageSize(n int) Option {
+	return func(c *Client) {
+		if n > 0 {
+			c.pageSize = n
+		}
 	}
 }
 
@@ -94,6 +110,7 @@ func New(cookie string, opts ...Option) (*Client, error) {
 		uploadURL:  DefaultUploadURL,
 		cookie:     cookie,
 		limiter:    rate.NewLimiter(DefaultRequestsPerSecond, DefaultBurst),
+		pageSize:   DefaultListPageSize,
 	}
 	for _, opt := range opts {
 		opt(c)

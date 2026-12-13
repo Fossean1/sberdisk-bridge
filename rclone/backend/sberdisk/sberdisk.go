@@ -80,6 +80,11 @@ No password is ever used.`,
 			Advanced: true,
 			Hide:     fs.OptionHideConfigurator,
 		}, {
+			Name:     "list_page_size",
+			Help:     "Items per /files listing page. 100 is the observed service default; larger values are unconfirmed live and must be probed before use in production.",
+			Default:  sberdisk.DefaultListPageSize,
+			Advanced: true,
+		}, {
 			Name: "use_upload_time",
 			Help: `Report the upload time as the modification time.
 
@@ -117,6 +122,8 @@ type Options struct {
 	Enc       encoder.MultiEncoder `config:"encoding"`
 	// UseUploadTime reports the upload time as ModTime with 1 s precision.
 	UseUploadTime bool `config:"use_upload_time"`
+	// ListPageSize is the /files listing page size.
+	ListPageSize int `config:"list_page_size"`
 }
 
 // Fs is a SberDisk remote.
@@ -234,6 +241,7 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		sberdisk.WithHTTPClient(fshttp.NewClient(ctx)),
 		sberdisk.WithBaseURLs(opt.APIURL, opt.UploadURL),
 		sberdisk.WithRateLimit(opt.RPS, max(1, int(opt.RPS))),
+		sberdisk.WithListPageSize(opt.ListPageSize),
 	)
 	if err != nil {
 		return nil, err

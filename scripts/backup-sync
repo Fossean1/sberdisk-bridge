@@ -19,6 +19,8 @@
 #   SBERDISK_PREFLIGHT_ONLY=1  stop after the local checks (tests)
 #
 # The rclone config must set use_upload_time = true; sync always uses --update.
+# Request limiting is the backend's requests_per_second (default 4); do not add
+# a second rclone --tpslimit on top of it (double limiter halves throughput).
 set -eu
 
 source_dir=${SBERDISK_SOURCE:-}
@@ -116,7 +118,6 @@ set -- sync "$real_source" "$remote" \
 	--create-empty-src-dirs \
 	--transfers "${SBERDISK_TRANSFERS:-4}" \
 	--checkers "${SBERDISK_CHECKERS:-4}" \
-	--tpslimit "${SBERDISK_TPSLIMIT:-4}" \
 	--exclude "/.sberdisk-backup-root" \
 	--exclude ".DS_Store" \
 	--exclude "._*" \

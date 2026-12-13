@@ -127,7 +127,7 @@ DRY_RUN=1 ./scripts/backup-sync
 ~~~sh
 rclone-sberdisk sync /Volumes/Backup sbercrypt:mirror \
   --update --backup-dir sbercrypt:mirror-versions/2026-12-13T010203 \
-  --max-delete 100 --create-empty-src-dirs --transfers 4 --checkers 4 --tpslimit 4
+  --max-delete 100 --create-empty-src-dirs --transfers 4 --checkers 4
 ~~~
 
 Не опускайте --update. Не используйте обычный sync с use_upload_time: каждый

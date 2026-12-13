@@ -170,3 +170,27 @@ func TestParseRetryAfter(t *testing.T) {
 		t.Fatalf("http date = %v", d)
 	}
 }
+
+func TestClient_ListPageSizeOption(t *testing.T) {
+	t.Parallel()
+
+	fd := newFakeDisk(t)
+
+	for i := range 5 {
+		fd.add("/p"+string(rune('a'+i))+".txt", false, []byte("x"))
+	}
+
+	c, err := New(testCookie, WithBaseURLs(fd.URL, fd.URL), WithRateLimit(0, 0), WithListPageSize(2))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	items, err := c.List(t.Context(), "/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if len(items) != 5 {
+		t.Fatalf("List returned %d items, want 5 across pages of 2", len(items))
+	}
+}
