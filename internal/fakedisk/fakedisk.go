@@ -59,6 +59,10 @@ type Server struct {
 
 	ghostLists int     // trashed items stay listed for this many listings
 	ghosts     []ghost // trashed items still listed
+
+	renameSeen      int // rename requests seen (fault injection)
+	failRenameAt    int // renameSeen value from which renames fail (0 = none)
+	failRenameCount int // how many renames to fail from failRenameAt
 }
 
 type ghost struct {
@@ -105,6 +109,16 @@ func Start() *Server {
 	s.URL = s.srv.URL
 
 	return s
+}
+
+// FailRenames makes the rename requests after skip successful ones fail
+// with HTTP 500, count times. Used to test overwrite rollback/recovery.
+func (s *Server) FailRenames(skip, count int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.failRenameAt = s.renameSeen + skip + 1
+	s.failRenameCount = count
 }
 
 // Close stops the fake.
@@ -359,6 +373,15 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	s.renameSeen++
+
+	if s.failRenameCount > 0 && s.renameSeen >= s.failRenameAt {
+		s.failRenameCount--
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "InternalError"})
+
+		return
+	}
 
 	for p, it := range s.items {
 		if it.ID != id {

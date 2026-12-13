@@ -596,3 +596,96 @@ func TestSyncUpdateMissesPreservedMtime(t *testing.T) {
 		t.Logf("known limitation: preserved-mtime resize missed, cloud still %q", got)
 	}
 }
+
+// leftovers returns fake paths holding a backup or partial temporary file.
+func leftovers(t *testing.T, root string) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, p := range srv.Paths() {
+		if strings.HasPrefix(p, "/"+root+"/") && (strings.Contains(p, "~bak-") || strings.Contains(p, "partial-")) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// TestUpdateRollbackRestoresOldVersion is the fault-injection test for
+// issue #5: when publishing the new file fails, the old version (renamed
+// aside, not trashed) is renamed back into place.
+func TestUpdateRollbackRestoresOldVersion(t *testing.T) {
+	ctx := t.Context()
+	f := newFs(t, "unit-rollback")
+
+	put(ctx, t, f, "a.txt", "OLD")
+
+	// Rename 1 (old -> backup) succeeds, rename 2 (new -> a.txt) fails,
+	// rename 3 (rollback) succeeds.
+	srv.FailRenames(1, 1)
+
+	src := object.NewStaticObjectInfo("a.txt", time.Now(), 3, true, nil, f)
+
+	if _, err := f.Put(ctx, strings.NewReader("NEW"), src); err == nil {
+		t.Fatal("Put with failing publish rename: want error")
+	}
+
+	if data, ok := srv.File("/unit-rollback/a.txt"); !ok || string(data) != "OLD" {
+		t.Fatalf("after failed publish: content = %q, ok=%v; want OLD restored (paths: %v)", data, ok, srv.Paths())
+	}
+
+	if lo := leftovers(t, "unit-rollback"); len(lo) != 0 {
+		t.Fatalf("leftovers after rollback: %v", lo)
+	}
+
+	// A retry publishes normally.
+	put(ctx, t, f, "a.txt", "NEW")
+
+	if data, _ := srv.File("/unit-rollback/a.txt"); string(data) != "NEW" {
+		t.Fatalf("after retry: content = %q, want NEW", data)
+	}
+
+	if lo := leftovers(t, "unit-rollback"); len(lo) != 0 {
+		t.Fatalf("leftovers after retry: %v", lo)
+	}
+}
+
+// TestUpdateCrashRecovery simulates a crash between moving the old version
+// aside and publishing the new one (both the publish and the rollback rename
+// fail): the next Put must restore the old version from the backup object
+// and then complete the update.
+func TestUpdateCrashRecovery(t *testing.T) {
+	ctx := t.Context()
+	f := newFs(t, "unit-crash")
+
+	put(ctx, t, f, "a.txt", "OLD")
+
+	// Rename 1 succeeds; renames 2 (publish) and 3 (rollback) fail.
+	srv.FailRenames(1, 2)
+
+	src := object.NewStaticObjectInfo("a.txt", time.Now(), 3, true, nil, f)
+
+	if _, err := f.Put(ctx, strings.NewReader("NEW"), src); err == nil {
+		t.Fatal("Put with failing publish+rollback: want error")
+	}
+
+	if _, ok := srv.File("/unit-crash/a.txt"); ok {
+		t.Fatal("final path exists after crash simulation; want only the backup object")
+	}
+
+	if lo := leftovers(t, "unit-crash"); len(lo) == 0 {
+		t.Fatal("want a leftover backup/partial object after the simulated crash")
+	}
+
+	// Next Put recovers the old version, then updates it.
+	put(ctx, t, f, "a.txt", "NEW")
+
+	if data, _ := srv.File("/unit-crash/a.txt"); string(data) != "NEW" {
+		t.Fatalf("after recovery put: content = %q, want NEW", data)
+	}
+
+	if lo := leftovers(t, "unit-rollback"); len(lo) != 0 {
+		t.Fatalf("leftovers after recovery: %v", lo)
+	}
+}
