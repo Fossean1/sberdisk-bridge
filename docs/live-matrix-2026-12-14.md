@@ -155,3 +155,29 @@ honest monotonic mtimes (or accept the preserved-mtime blind spot), always
 and the live matrix above still to run. Issue #8 (persistent checksum index) is
 the architectural change that would make "HDD is the source of truth" true
 without the mtime assumption; it is designed, not implemented, pending approval.
+## Addendum 2026-12-14 (second attempt)
+
+A session record exists in the Keychain and sberdisk-session status passes.
+A live about (and the first step of scripts/live-matrix.sh, rehearsed
+end-to-end on the fake service with ALL PASS) still fails:
+
+- sberdisk: GET /quote: http 401: InvalidAuthorization
+- The saved value is a single name=value pair (name: Authorization, length
+  128, no semicolon, no api_session=). Per docs/api.md the session cookie on
+  apigw.sberdisk.ru is api_session, and the documented recipe is to copy
+  the whole Cookie header. A single non-api_session cookie is rejected.
+- No cloud objects were created or modified in this attempt: the failure is
+  at the session-check step before any upload.
+
+To proceed: in the browser, DevTools -> Network -> a request to
+apigw.sberdisk.ru -> copy the entire Cookie header value (it contains
+api_session=...), then re-run scripts/sberdisk-session login. Do not send
+the cookie to chat. Then ./scripts/live-matrix.sh runs the full synthetic
+matrix (rehearsed on the fake: about, initial/no-op sync, encrypted names,
+same-size edit, backup-dir previous version, rename, delete kept in backup,
+whole-tree restore SHA-256, cleanup).
+
+Also fixed in this cycle: scripts/rclone-sberdisk injected the cookie only
+for a remote literally named sberdisk; it now targets
+RCLONE_SBERDISK_COOKIE_REMOTE (default sberdisk). Verified on the fake
+(wrong name -> empty-cookie error; right name -> about OK).
