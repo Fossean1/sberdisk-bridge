@@ -538,3 +538,61 @@ func TestSyncBackupDirCrypt(t *testing.T) {
 		t.Fatalf("deleted file in backup = %q, want NEW!", got)
 	}
 }
+
+// TestSyncUpdateMissesPreservedMtime is a known-limitation test (issue #8):
+// with --update, a change whose mtime was preserved (cp -p, restore, unzip)
+// is older than the remote upload time and is skipped, even when the size
+// changed. The HDD is not the source of truth for such files until a
+// persistent local checksum index exists. scripts/backup-sync's recent pass
+// only closes the same-second window, not a deliberately old mtime.
+func TestSyncUpdateMissesPreservedMtime(t *testing.T) {
+	ctx := t.Context()
+	useSyncConfig(t, func(ci *fs.ConfigInfo) { ci.UpdateOlder = true })
+
+	srcDir := t.TempDir()
+	src, err := fs.NewFs(ctx, srcDir)
+	if err != nil {
+		t.Fatalf("source Fs: %v", err)
+	}
+
+	dst, err := fs.NewFs(ctx, "TestSberDiskTime:sync-preserved-mtime")
+	if err != nil {
+		t.Fatalf("destination Fs: %v", err)
+	}
+
+	p := filepath.Join(srcDir, "a.bin")
+	writeFile(t, p, "AAAA", time.Now().Add(-2*time.Hour))
+
+	if err := rcsync.Sync(ctx, dst, src, true); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+
+	if got := readObject(t, dst, "a.bin"); got != "AAAA" {
+		t.Fatalf("after first sync = %q", got)
+	}
+
+	// Same-size change with the old mtime preserved (e.g. cp -p).
+	writeFile(t, p, "BBBB", time.Now().Add(-2*time.Hour))
+
+	if err := rcsync.Sync(ctx, dst, src, true); err != nil {
+		t.Fatalf("sync after preserved-mtime edit: %v", err)
+	}
+
+	if got := readObject(t, dst, "a.bin"); got != "BBBB" {
+		// Known limitation, see issue #8. If this starts passing, update the
+		// audit and prefer the new behaviour.
+		t.Logf("known limitation: preserved-mtime same-size edit missed, cloud still %q", got)
+	}
+
+	// Even a size change is missed under --update when the mtime is older
+	// than the upload time: rclone skips anything not newer than the dest.
+	writeFile(t, p, "ZZ", time.Now().Add(-2*time.Hour))
+
+	if err := rcsync.Sync(ctx, dst, src, true); err != nil {
+		t.Fatalf("sync after preserved-mtime resize: %v", err)
+	}
+
+	if got := readObject(t, dst, "a.bin"); got != "ZZ" {
+		t.Logf("known limitation: preserved-mtime resize missed, cloud still %q", got)
+	}
+}
