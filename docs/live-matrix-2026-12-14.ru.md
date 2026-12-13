@@ -192,3 +192,26 @@ rename, удаление сохранено в бэкапе, restore всего 
 remote с именем буквально sberdisk; теперь он целится в
 RCLONE_SBERDISK_COOKIE_REMOTE (по умолчанию sberdisk). Проверка на fake:
 неверное имя -> ошибка пустой cookie; верное имя -> about OK.
+## Дополнение 2026-12-14 (третья попытка, 00:57 +05:00)
+
+Элемент Keychain по-прежнему содержит прежнее значение: время изменения
+2026-12-14 00:37 +05:00 (не изменилось), одна пара Authorization=..., 128
+символов, нет api_session=. Живой about по-прежнему даёт 401
+InvalidAuthorization. Облачные объекты не тронуты. Повторный login поэтому не
+обновил элемент (значение байт-в-байт совпадает с предыдущей попыткой).
+
+Безопасная самопроверка после повторного login (секрет не печатается):
+
+    v=$(security find-generic-password -s sberdisk-bridge -a session-cookie -w)
+    case "$v" in *api_session=*) echo FULL_HEADER_OK;; *) echo STILL_TRUNCATED;; esac
+    security find-generic-password -s sberdisk-bridge -a session-cookie 2>&1 | grep mdat
+
+mdat должно быть временем последнего login, а проверка должна напечатать
+FULL_HEADER_OK. Если login сообщил об успехе, но mdat не двигается, вставка
+не дошла до скрипта (не тот терминал или скрытый ввод прервался) — снова
+выполните scripts/sberdisk-session login в Terminal.app и вставьте полный
+заголовок Cookie из запроса к apigw.sberdisk.ru.
+
+Работа над backend в этом цикле (issues #5/#6/#7, размер страницы листинга)
+выполнена и проверена на fake-сервисе; от живой сессии она не зависит.
+Нагрузочные тесты (100/1 000 файлов, 300 МиБ) ждут валидного заголовка.

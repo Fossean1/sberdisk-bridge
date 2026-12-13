@@ -9,6 +9,8 @@ request titles and labels.
 ## [Unreleased]
 
 ### Added
+- Rate-limit handling in the client: `ErrRateLimited`, `Retry-After` parsing, and bounded GET retries with exponential backoff and jitter (POSTs are never retried; upload sessions are not idempotent).
+- Backend option `list_page_size` (default 100, the observed value; larger values need a live probe) and a `WithListPageSize` client option.
 - `scripts/live-matrix.sh`: synthetic-data acceptance matrix (rehearsed on the fake service; live run pending a valid full Cookie header).
 - `docs/vaultmirror-adr.md`: architecture decision — a future VaultMirror orchestrator owns the persistent checksum index and per-cloud state; sberdisk-bridge stays a transport (Issue #8).
 - Live-matrix report `docs/live-matrix-2026-12-14.md`: fake-service evidence that `--update` misses preserved-mtime changes (including size changes), plain sync re-uploads everything, streaming needs no SSD spool for known-size files, and a persistent local checksum index design (issue #8, not implemented). Live SberDisk tests remain pending a Keychain session.
@@ -16,6 +18,9 @@ request titles and labels.
 - An encrypted-backup audit and runbook in `docs/audit-2026-12.md` and `docs/backup.md`, and Keychain/isolation scripts `scripts/sberdisk-session`, `scripts/rclone-sberdisk` and `scripts/backup-sync`. The guarded wrapper adds a recent pass that closes the one-second window for an edit made during the scan.
 
 ### Fixed
+- Overwrite safety (issue #5): the rclone backend now renames the old version aside before publishing the new one and trashes it only afterwards, restoring it on publish failure; a crashed update is recovered by the next Put. Deterministic fault-injection tests cover rollback and crash recovery.
+- Path validation (issue #6): `CleanPath` and `Rename` reject dot-dot segments and their lookalikes before cleaning (previously an exact `..` slipped through `Rename`).
+- `scripts/backup-sync` no longer stacks rclone `--tpslimit` on top of the backend request limiter (double limiter).
 - Dependency vulnerabilities reachable from the rclone command: `github.com/pkg/sftp` v1.13.11 -> v1.13.13 (GO-2026-7077) and `golang.org/x/net` v0.62.0 -> v0.64.0 (GO-2026-7051).
 - `scripts/rclone-sberdisk` now injects the Keychain cookie for the remote named by `RCLONE_SBERDISK_COOKIE_REMOTE` (default `sberdisk`), not only for a remote literally called `sberdisk`.
 - `scripts/sberdisk-session login` no longer prompts for the Cookie header a second time: `security` reads its `-w` prompt from `/dev/tty`, not from a piped stdin, when a controlling terminal exists, so the value already entered was ignored and whatever was typed at the repeated prompt was stored.

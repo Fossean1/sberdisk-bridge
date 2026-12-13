@@ -181,3 +181,26 @@ Also fixed in this cycle: scripts/rclone-sberdisk injected the cookie only
 for a remote literally named sberdisk; it now targets
 RCLONE_SBERDISK_COOKIE_REMOTE (default sberdisk). Verified on the fake
 (wrong name -> empty-cookie error; right name -> about OK).
+## Addendum 2026-12-14 (third attempt, 00:57 +05:00)
+
+Keychain item still holds the previous value: modification time 2026-12-14
+00:37 +05:00 (unchanged), single Authorization=... pair, 128 chars, no
+api_session=. Live about still returns 401 InvalidAuthorization. No cloud
+objects were touched. The re-login therefore did not update the item (the
+stored value is byte-identical to the previous attempt).
+
+Safe self-check after re-running login (prints no secret):
+
+    v=$(security find-generic-password -s sberdisk-bridge -a session-cookie -w)
+    case "$v" in *api_session=*) echo FULL_HEADER_OK;; *) echo STILL_TRUNCATED;; esac
+    security find-generic-password -s sberdisk-bridge -a session-cookie 2>&1 | grep mdat
+
+mdat must be the time of the latest login, and the check must print
+FULL_HEADER_OK. If login reports success but mdat does not move, the paste
+did not reach the script (wrong terminal, or the hidden prompt was
+interrupted) — run scripts/sberdisk-session login again in Terminal.app and
+paste the complete Cookie header from an apigw.sberdisk.ru request.
+
+Backend work in this cycle (issues #5/#6/#7, list page size) was completed
+and tested on the fake service; it does not depend on the live session.
+Load tests (100/1,000 files, 300 MiB) remain pending the valid header.

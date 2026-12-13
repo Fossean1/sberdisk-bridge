@@ -108,6 +108,45 @@ observe live first. Revisit only after live observation.
   commit leaves a prepared/sent journal row; the next run reconciles it
   against the remote listing instead of trusting either side blindly.
 
+### Transferred is not verified
+
+Two different claims must never be merged into one synced flag:
+
+- **transferred**: the remote listing shows an object at the expected path
+  with the expected ciphertext size (and, when available, the expected id).
+  This proves presence and size only. Presence + size is **not** proof of
+  integrity: a size-preserving corruption, a bit-flip, or a wrong object of
+  the same size all satisfy it.
+- **verified**: the object was downloaded (streamed) and its content hash
+  equals the index hash recorded at upload time. Only this proves content.
+
+Lifecycle per (cloud, path): discovered -> hashed -> transferred -> verified.
+Verified expires: after the scrub interval the row drops back to transferred
+until a re-scrub (sampled or full) re-verifies it. Reports and the
+mass-deletion guard must use transferred for existence questions and verified
+only for integrity claims; never report a tree as verified from listing data.
+
+Crash between the cloud operation and the SQLite commit (the journal window):
+
+1. On startup, every journal row in prepared or sent is reconciled before any
+   new planning: list the remote path; compare size (and id when known) with
+   the journal payload.
+2. Size matches -> the transfer happened; mark transferred, commit it, and
+   schedule a scrub hash before anyone claims verified.
+3. Size differs or object missing -> the transfer did not stick (or was
+   externally changed): mark drift/missing, quarantine if something else is
+   there, and re-upload from the HDD (HDD is truth).
+4. Never resolve the window by trusting the journal alone or the listing
+   alone; the download-hash in step 2/3 is the arbiter for content.
+
+Limits of the metadata fast path: (size, mtime, ctime, inode) unchanged is
+strong on APFS/HFS+ for user-level tools, but it is not a proof: raw device
+writes, mounting the volume under another OS or filesystem driver, filesystem
+repair renumbering inodes, or exFAT (no ctime/inode, 2 s mtime) all break the
+assumption. Therefore the fast path may only justify skipping an upload;
+it may never justify skipping scrub forever. A periodic full scrub (every
+object downloaded and hashed) is mandatory for any verified claim about the
+whole tree; sampled scrubs bound detection time, they do not eliminate it.
 ### Change detection on the HDD
 
 1. Fingerprint = (size, mtime, ctime, inode, dev). If it matches the index
