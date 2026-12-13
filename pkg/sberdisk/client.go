@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -124,25 +125,66 @@ func (c *Client) newRequest(ctx context.Context, method, url string, body io.Rea
 	return req, nil
 }
 
+// retryBaseDelay and maxGetRetries bound the GET retry loop in send. They
+// are variables so tests can shrink the delays.
+var (
+	retryBaseDelay = 200 * time.Millisecond
+	maxGetRetries  = 3
+)
+
+// retryWait returns how long to wait before the next attempt: the service's
+// Retry-After when present, else exponential backoff with jitter.
+func retryWait(err error, attempt int) time.Duration {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		return apiErr.RetryAfter
+	}
+
+	wait := retryBaseDelay << attempt
+	if wait <= 0 {
+		wait = retryBaseDelay
+	}
+
+	return wait + time.Duration(rand.Int64N(int64(retryBaseDelay)+1))
+}
+
 // send waits for the rate limiter, performs the request and converts non-2xx
 // responses into *APIError. The caller must close the response body.
+//
+// GET requests are retried a bounded number of times on rate limiting and
+// 5xx (honouring Retry-After); other methods are never retried here because
+// upload sessions are not idempotent — callers get ErrRateLimited instead.
 func (c *Client) send(req *http.Request) (*http.Response, error) {
-	if err := c.limiter.Wait(req.Context()); err != nil {
-		return nil, fmt.Errorf("rate limit: %w", err)
+	for attempt := 0; ; attempt++ {
+		if err := c.limiter.Wait(req.Context()); err != nil {
+			return nil, fmt.Errorf("rate limit: %w", err)
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+			return resp, nil
+		}
+
+		err = newAPIError(req, resp)
+		_ = resp.Body.Close() // error body is fully read; close error is not actionable
+
+		var apiErr *APIError
+		_ = errors.As(err, &apiErr)
+
+		if req.Method != http.MethodGet || attempt >= maxGetRetries || apiErr == nil || !apiErr.retryable() {
+			return nil, err
+		}
+
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(retryWait(err, attempt)):
+		}
 	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		defer func() { _ = resp.Body.Close() }() // error body is fully read; close error is not actionable
-
-		return nil, newAPIError(req, resp)
-	}
-
-	return resp, nil
 }
 
 // doJSON sends in (if not nil) as JSON and decodes the response into out (if
