@@ -17,8 +17,9 @@ func TestCleanPath(t *testing.T) {
 	}{
 		{name: "root", in: "/", want: "/"},
 		{name: "trailing slash", in: "/a/b/", want: "/a/b"},
-		{name: "dot dot is resolved", in: "/a/../b", want: "/b"},
-		{name: "cannot escape root", in: "/../../etc", want: "/etc"},
+		{name: "dot dot segment", in: "/a/../b", wantErr: true},
+		{name: "dot dot at root", in: "/../etc", wantErr: true},
+		{name: "exact dot dot", in: "/..", wantErr: true},
 		{name: "relative", in: "a/b", wantErr: true},
 		{name: "empty", in: "", wantErr: true},
 		{name: "control character", in: "/a\x00b", wantErr: true},
@@ -117,6 +118,14 @@ func TestClient_Rename_Trash(t *testing.T) {
 
 	if err := c.Rename(ctx, it.ID, "x/y"); !errors.Is(err, ErrInvalidPath) {
 		t.Fatalf("Rename with slash error = %v, want ErrInvalidPath", err)
+	}
+
+	if err := c.Rename(ctx, it.ID, ".."); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Rename to dot dot error = %v, want ErrInvalidPath", err)
+	}
+
+	if err := c.Rename(ctx, it.ID, "\uff0e\uff0e"); !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Rename to fullwidth dot dot error = %v, want ErrInvalidPath", err)
 	}
 
 	got, err := c.Stat(ctx, "/b.txt")

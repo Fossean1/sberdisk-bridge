@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,25 @@ No password is ever used.`,
 			Advanced: true,
 			Hide:     fs.OptionHideConfigurator,
 		}, {
+			Name:     "list_page_size",
+			Help:     "Items per /files listing page. 100 is the observed service default; larger values are unconfirmed live and must be probed before use in production.",
+			Default:  sberdisk.DefaultListPageSize,
+			Advanced: true,
+		}, {
+			Name: "use_upload_time",
+			Help: `Report the upload time as the modification time.
+
+The service does not keep a file's original modification time. Without this
+option rclone compares files by size only, so a change that keeps the size is
+not seen. With it, rclone sync --update compares the local modification
+time with the time the object was uploaded: an unchanged file has an older
+local time and is skipped, a changed file has a newer one and is uploaded.
+
+Do not use plain rclone sync with this option: every file would look
+changed because its upload time is newer than its local modification time.`,
+			Default:  false,
+			Advanced: true,
+		}, {
 			Name:     config.ConfigEncoding,
 			Help:     config.ConfigEncodingHelp,
 			Advanced: true,
@@ -101,6 +121,10 @@ type Options struct {
 	APIURL    string               `config:"api_url"`
 	UploadURL string               `config:"upload_url"`
 	Enc       encoder.MultiEncoder `config:"encoding"`
+	// UseUploadTime reports the upload time as ModTime with 1 s precision.
+	UseUploadTime bool `config:"use_upload_time"`
+	// ListPageSize is the /files listing page size.
+	ListPageSize int `config:"list_page_size"`
 }
 
 // Fs is a SberDisk remote.
@@ -218,12 +242,17 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 		sberdisk.WithHTTPClient(fshttp.NewClient(ctx)),
 		sberdisk.WithBaseURLs(opt.APIURL, opt.UploadURL),
 		sberdisk.WithRateLimit(opt.RPS, max(1, int(opt.RPS))),
+		sberdisk.WithListPageSize(opt.ListPageSize),
 	)
 	if err != nil {
 		return nil, err
 	}
 
 	f := &Fs{name: name, root: strings.Trim(root, "/"), opt: *opt, client: client}
+
+	if slices.Contains(strings.Split(f.root, "/"), "..") {
+		return nil, fmt.Errorf("invalid root %q", root)
+	}
 	f.features = (&fs.Features{
 		CanHaveEmptyDirectories: true,
 		ReadMimeType:            true,
@@ -257,8 +286,15 @@ func (f *Fs) Root() string { return f.root }
 // String describes the remote.
 func (f *Fs) String() string { return fmt.Sprintf("SberDisk root '%s'", f.root) }
 
-// Precision of modification times: the service keeps only the upload time.
-func (f *Fs) Precision() time.Duration { return fs.ModTimeNotSupported }
+// Precision of modification times. The service keeps only the upload time;
+// unless use_upload_time is set, rclone falls back to comparing sizes.
+func (f *Fs) Precision() time.Duration {
+	if f.opt.UseUploadTime {
+		return time.Second
+	}
+
+	return fs.ModTimeNotSupported
+}
 
 // Hashes are not provided by the service.
 func (f *Fs) Hashes() hash.Set { return hash.Set(hash.None) }
@@ -280,6 +316,11 @@ func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	entries := make(fs.DirEntries, 0, len(items))
 
 	for _, it := range items {
+		if it.Name == "" || it.Name == "." || it.Name == ".." || strings.Contains(it.Name, "/") ||
+			strings.ContainsFunc(it.Name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, fmt.Errorf("invalid name %q from service in %q", it.Name, dir)
+		}
+
 		remote := path.Join(dir, f.opt.Enc.ToStandardName(it.Name))
 		if it.IsFolder {
 			entries = append(entries, fs.NewDir(remote, parseTime(it)).SetID(strconv.FormatInt(it.ID, 10)))
@@ -332,6 +373,10 @@ func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
 
 // Put uploads in to the remote path of src, replacing an existing object.
 func (f *Fs) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	if err := f.recoverRemote(ctx, src.Remote()); err != nil {
+		return nil, err
+	}
+
 	existing, err := f.NewObject(ctx, src.Remote())
 
 	switch {
@@ -881,12 +926,36 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 		return err
 	}
 
-	if err := f.trashOld(ctx, o.item.ID); err != nil {
-		return err
+	// Move the old version aside instead of trashing it: trashing first
+	// (the old behavior) left the path empty if publishing the new file
+	// then failed, with the old version only in the service trash. Renaming
+	// aside keeps it addressable; it is trashed only once the new file is
+	// in place, and restored if the publish rename fails.
+	backupName := backupNameFor(base, randomSuffix())
+	backupPath := path.Join(path.Dir(final), backupName)
+
+	if err := f.client.Rename(ctx, o.item.ID, backupName); err != nil {
+		_ = f.trash(ctx, uploaded.item.ID)
+
+		return fmt.Errorf("move old version aside %s: %w", final, err)
 	}
 
 	if err := f.client.Rename(ctx, uploaded.item.ID, base); err != nil {
-		return fmt.Errorf("rename %s: %w", tmp, err)
+		if rbErr := f.client.Rename(ctx, o.item.ID, base); rbErr != nil {
+			// A later Put recovers via recoverRemote (backup object still
+			// in the folder, base missing).
+			return fmt.Errorf("rename %s into place: %w (rollback of old version from %s: %w)", tmp, err, backupPath, rbErr)
+		}
+
+		_ = f.trash(ctx, uploaded.item.ID)
+
+		return fmt.Errorf("rename %s into place: %w (old version restored)", tmp, err)
+	}
+
+	if err := f.trashOld(ctx, o.item.ID); err != nil {
+		// The new version is in place; a leftover backup object is cleaned
+		// up by recoverRemote on the next Put for this path.
+		fs.Errorf(f, "trash replaced version of %s: %v", final, err)
 	}
 
 	// A listing right after a change can lag live, so the object is built
@@ -900,7 +969,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 
 // partialName returns the temporary name putNew and Update upload to before
 // renaming it to base. It keeps base's extension, because a rename keeps the old one
-// ("x.partial-1a2b.txt" and "Makefile~partial-1a2b" renamed to "x.txt" and
+// ("x.sdpartial-1a2b.txt" and "Makefile~sdpartial-1a2b" renamed to "x.txt" and
 // "Makefile" were checked live). ok is false for names that start with a dot.
 func partialName(base, suffix string) (name string, ok bool) {
 	if strings.HasPrefix(base, ".") {
@@ -909,10 +978,142 @@ func partialName(base, suffix string) (name string, ok bool) {
 
 	ext := path.Ext(base)
 	if ext == "" {
-		return base + "~partial-" + suffix, true
+		return base + "~sdpartial-" + suffix, true
 	}
 
-	return strings.TrimSuffix(base, ext) + ".partial-" + suffix + ext, true
+	return strings.TrimSuffix(base, ext) + ".sdpartial-" + suffix + ext, true
+}
+
+// backupNameFor returns the aside name Update renames the old version to
+// before publishing the new one (see backupBaseOf). It keeps the extension,
+// like partialName, because a rename keeps the old file's extension.
+func backupNameFor(base, suffix string) string {
+	ext := path.Ext(base)
+	if ext == "" {
+		return base + "~sdbak-" + suffix
+	}
+
+	return strings.TrimSuffix(base, ext) + "~sdbak-" + suffix + ext
+}
+
+// tempBaseOf extracts the final base name from a temporary name made by
+// partialName or backupNameFor. Markers carry an "sd" namespace so ordinary
+// user files are vanishingly unlikely to match; anything else returns
+// ok=false and is never touched by recovery. ok reports ext-less forms too.
+func tempBaseOf(name, marker string) (string, bool) {
+	idx := strings.Index(name, marker)
+	if idx <= 0 {
+		return "", false
+	}
+
+	rest := name[idx+len(marker):]
+	hexPart, ext := rest, ""
+
+	if dot := strings.Index(rest, "."); dot >= 0 {
+		hexPart, ext = rest[:dot], rest[dot:]
+	}
+
+	if len(hexPart) != 12 {
+		return "", false
+	}
+
+	if _, err := hex.DecodeString(hexPart); err != nil {
+		return "", false
+	}
+
+	return name[:idx] + ext, true
+}
+
+// recoverRemote cleans up after a crashed Update for remote: a backup object
+// ("~sdbak-") left while the final name is missing is renamed back into place;
+// one left after a successful publish is trashed; leftover ".sdpartial-"
+// uploads are trashed. Called by Put before the object is looked up.
+func (f *Fs) recoverRemote(ctx context.Context, remote string) error {
+	abs := f.abs(remote)
+	dir, base := path.Dir(abs), path.Base(abs)
+
+	items, err := f.list(ctx, dir)
+	if err != nil {
+		if errors.Is(err, sberdisk.ErrNotFound) {
+			return nil
+		}
+
+		return err
+	}
+
+	baseExists := false
+
+	for _, it := range items {
+		if it.Name == base {
+			baseExists = true
+
+			break
+		}
+	}
+
+	for _, it := range items {
+		restored, err := f.recoverOne(ctx, it, abs, base, baseExists)
+		if err != nil {
+			return err
+		}
+
+		baseExists = baseExists || restored
+	}
+
+	return nil
+}
+
+// recoverOne handles one directory item during recovery and reports whether
+// the final name exists afterwards (it renamed a backup object back).
+// trashLeftover trashes a leftover temporary object, ignoring already-gone.
+func (f *Fs) trashLeftover(ctx context.Context, it sberdisk.Item, label string) error {
+	if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
+		return fmt.Errorf("trash leftover %s %s: %w", label, it.Name, err)
+	}
+
+	return nil
+}
+
+func (f *Fs) recoverOne(ctx context.Context, it sberdisk.Item, abs, base string, baseExists bool) (bool, error) {
+	if it.IsFolder {
+		return false, nil // recovery only ever touches files it created
+	}
+
+	if it.Name == base {
+		return true, nil
+	}
+
+	if bakBase, ok := tempBaseOf(it.Name, "~sdbak-"); ok && bakBase == base {
+		if !baseExists {
+			if err := f.client.Rename(ctx, it.ID, base); err != nil {
+				return false, fmt.Errorf("recover %s from %s: %w", abs, it.Name, err)
+			}
+
+			return true, nil
+		}
+
+		if err := f.trashLeftover(ctx, it, "backup"); err != nil {
+			return false, err
+		}
+
+		return false, nil
+	}
+
+	if partBase, ok := tempBaseOf(it.Name, ".sdpartial-"); ok && partBase == base {
+		if err := f.trashLeftover(ctx, it, "partial"); err != nil {
+			return false, err
+		}
+
+		return false, nil
+	}
+
+	if partBase, ok := tempBaseOf(it.Name, "~sdpartial-"); ok && partBase == base {
+		if err := f.trashLeftover(ctx, it, "partial"); err != nil {
+			return false, err
+		}
+	}
+
+	return false, nil
 }
 
 func randomSuffix() string {

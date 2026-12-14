@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Cookie is the only session cookie the fake accepts.
@@ -38,6 +39,7 @@ type item struct {
 	Size        int64  `json:"bytes"`
 	IsFolder    bool   `json:"isFolder"`
 	DownloadURL string `json:"downloadUrl,omitempty"`
+	UploadedAt  string `json:"uploadAt,omitempty"`
 
 	data []byte
 }
@@ -57,6 +59,11 @@ type Server struct {
 
 	ghostLists int     // trashed items stay listed for this many listings
 	ghosts     []ghost // trashed items still listed
+
+	maxPageSize     int // if >0, cap on listing page size (pagination tests)
+	renameSeen      int // rename requests seen (fault injection)
+	failRenameAt    int // renameSeen value from which renames fail (0 = none)
+	failRenameCount int // how many renames to fail from failRenameAt
 }
 
 type ghost struct {
@@ -103,6 +110,25 @@ func Start() *Server {
 	s.URL = s.srv.URL
 
 	return s
+}
+
+// SetMaxPageSize caps the listing page size the fake will honor,
+// simulating a service that ignores larger cnt values.
+func (s *Server) SetMaxPageSize(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.maxPageSize = n
+}
+
+// FailRenames makes the rename requests after skip successful ones fail
+// with HTTP 500, count times. Used to test overwrite rollback/recovery.
+func (s *Server) FailRenames(skip, count int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.failRenameAt = s.renameSeen + skip + 1
+	s.failRenameCount = count
 }
 
 // Close stops the fake.
@@ -180,7 +206,10 @@ func (s *Server) addParents(dir string) int64 {
 
 func (s *Server) add(p string, folder bool, data []byte) *item {
 	s.nextID++
-	it := &item{ID: s.nextID, Name: path.Base(p), Dir: path.Dir(p), IsFolder: folder, Size: int64(len(data)), data: data}
+	it := &item{
+		ID: s.nextID, Name: path.Base(p), Dir: path.Dir(p), IsFolder: folder, Size: int64(len(data)), data: data,
+		UploadedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
 
 	if !folder {
 		it.DownloadURL = s.srv.URL + "/download/file/" + strconv.FormatInt(it.ID, 10) + "?purpose=download"
@@ -230,6 +259,9 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cnt, _ := strconv.Atoi(r.URL.Query().Get("cnt"))
+	if s.maxPageSize > 0 && cnt > s.maxPageSize {
+		cnt = s.maxPageSize
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 
 	var all []item
@@ -357,6 +389,15 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.renameSeen++
+
+	if s.failRenameCount > 0 && s.renameSeen >= s.failRenameAt {
+		s.failRenameCount--
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "InternalError"})
+
+		return
+	}
+
 	for p, it := range s.items {
 		if it.ID != id {
 			continue
@@ -464,6 +505,7 @@ func (s *Server) transfer(from, toDir string, isCopy bool) string {
 			c.ID = s.nextID
 			c.Dir = path.Dir(nq)
 			c.data = append([]byte(nil), sub.data...)
+			c.UploadedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
 			if !c.IsFolder {
 				c.DownloadURL = s.srv.URL + "/download/file/" + strconv.FormatInt(c.ID, 10) + "?purpose=download"

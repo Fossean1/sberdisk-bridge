@@ -1,0 +1,9 @@
+{
+  "name": "sberdisk-browser-login",
+  "private": true,
+  "type": "module",
+  "description": "Extract SberDisk browser-session cookies into the macOS Keychain via sberdisk-session store. Values are piped, never printed.",
+  "dependencies": {
+    "playwright-core": "1.66.0-alpha-2026-11-18"
+  }
+}

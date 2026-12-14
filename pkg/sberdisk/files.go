@@ -12,8 +12,8 @@ import (
 	"strings"
 )
 
-// listPageSize is the page size used when listing folders.
-const listPageSize = 100
+// listPageSize is kept for tests that size fixtures by page.
+const listPageSize = DefaultListPageSize
 
 // Item is a file or folder on the disk.
 type Item struct {
@@ -54,13 +54,14 @@ func CleanPath(p string) (string, error) {
 		}
 	}
 
-	p = path.Clean(p)
-
+	// Reject ".." and its lookalikes before Clean: Clean would silently
+	// resolve them away ("/a/../b" -> "/b"), hiding the attempt, and a name
+	// that reaches the service as ".." (Rename) provoked a 403 block live.
 	if slices.ContainsFunc(strings.Split(p, "/"), looksLikeDotDot) {
 		return "", fmt.Errorf("%w: %q has a name that looks like \"..\"", ErrInvalidPath, p)
 	}
 
-	return p, nil
+	return path.Clean(p), nil
 }
 
 // dotLookalikes maps characters that look like a full stop to ".".
@@ -71,7 +72,7 @@ var dotLookalikes = strings.NewReplacer("\uff0e", ".", "\u2024", ".", "\ufe52", 
 // dots) got HTTP 403 and then every request got 403 for minutes, so such
 // names are refused before they reach the service.
 func looksLikeDotDot(name string) bool {
-	return name != ".." && dotLookalikes.Replace(name) == ".."
+	return dotLookalikes.Replace(name) == ".."
 }
 
 // List returns the items in the folder dir.
@@ -83,9 +84,18 @@ func (c *Client) List(ctx context.Context, dir string) ([]Item, error) {
 
 	var items []Item
 
+	// pageSize may be lowered below if the service caps cnt below what was
+	// requested (only probed when the caller raised it above the default):
+	// a short first page is otherwise ambiguous between end-of-list and cap.
+	pageSize := c.pageSize
+
 	for page := 1; ; page++ {
+		if page > 100000 {
+			return nil, fmt.Errorf("list %s: too many pages", dir)
+		}
+
 		q := url.Values{
-			"cnt":    {strconv.Itoa(listPageSize)},
+			"cnt":    {strconv.Itoa(pageSize)},
 			"page":   {strconv.Itoa(page)},
 			"parent": {dir},
 		}
@@ -100,7 +110,11 @@ func (c *Client) List(ctx context.Context, dir string) ([]Item, error) {
 
 		items = append(items, resp.Data...)
 
-		if len(resp.Data) < listPageSize {
+		if page == 1 && pageSize > DefaultListPageSize && len(resp.Data) > 0 && len(resp.Data) < pageSize {
+			pageSize = len(resp.Data)
+		}
+
+		if len(resp.Data) < pageSize {
 			return items, nil
 		}
 	}
@@ -251,7 +265,9 @@ func RenamedName(oldName, newName string, isFolder bool) string {
 // Rename renames the item with the given ID in place. A file keeps its
 // extension: see RenamedName.
 func (c *Client) Rename(ctx context.Context, id int64, newName string) error {
-	if newName == "" || strings.ContainsRune(newName, '/') || looksLikeDotDot(newName) {
+	if newName == "" || newName == "." || strings.TrimSpace(newName) != newName ||
+		strings.ContainsAny(newName, "/\\") || looksLikeDotDot(newName) ||
+		strings.ContainsFunc(newName, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		return fmt.Errorf("%w: bad name %q", ErrInvalidPath, newName)
 	}
 

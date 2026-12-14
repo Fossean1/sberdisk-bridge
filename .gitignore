@@ -20,3 +20,7 @@ cookie.txt
 /rclone/rclone-sberdisk.exe
 /desktop/dist/
 /build/
+
+# browser-login deps
+node_modules/
+.playwright-cli/

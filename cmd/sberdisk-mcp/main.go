@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -122,7 +123,10 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		return cfg, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 
-	root, err := sberdisk.CleanPath(cfg.root)
+	// The root is operator configuration, not tool input: resolve dot
+	// segments with path.Clean first, then validate (lookalike dot-dot
+	// names are still rejected by CleanPath).
+	root, err := sberdisk.CleanPath(path.Clean(cfg.root))
 	if err != nil {
 		return cfg, fmt.Errorf("-root: %w", err)
 	}

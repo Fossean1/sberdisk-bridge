@@ -29,21 +29,35 @@ It is a separate Go module so the core library stays free of rclone's dependenci
 
 ## Configure
 
-Copy the `Cookie` request header from a browser where you are logged in to SberDisk (DevTools → Network →
-any request to `apigw.sberdisk.ru` → Request Headers → Cookie):
+Preferred (this fork): the session cookie lives in the macOS Keychain, never
+in rclone.conf or shell history. Build the session helper, sign in through
+the dedicated browser profile, and run rclone through the wrapper, which
+injects the cookie from the Keychain into the rclone process environment:
 
-```sh
+~~~sh
+go build -o bin/sberdisk-session ./cmd/sberdisk-session
+./scripts/sberdisk-session browser-login   # sign in in the headed window
+./scripts/sberdisk-session verify
+./scripts/rclone-sberdisk config create sberdisk sberdisk use_upload_time true
+./scripts/rclone-sberdisk lsd sberdisk:
+~~~
+
+See docs/backup.md for the full encrypted-backup runbook. The legacy direct
+form below puts the cookie in shell history and in rclone.conf in plain text
+(0600, but readable by your processes and backups); avoid it:
+
+~~~sh
 ./rclone-sberdisk config create sberdisk sberdisk cookie "<Cookie header>"
-./rclone-sberdisk lsd sberdisk:
-```
+~~~
 
-Encrypted storage — a `crypt` remote on top:
+Encrypted storage — a crypt remote on top (set the password at the prompt,
+do not pass it as an argument):
 
-```sh
-./rclone-sberdisk config create secret crypt remote sberdisk:encrypted password "<password>" --obscure
-./rclone-sberdisk sync ~/Documents secret:documents
-```
-
+~~~sh
+./scripts/rclone-sberdisk config create secret crypt remote sberdisk:encrypted
+./scripts/rclone-sberdisk config password secret
+./scripts/rclone-sberdisk sync ~/Documents secret:documents
+~~~
 ## What it does and does not do
 
 | | |
@@ -51,7 +65,7 @@ Encrypted storage — a `crypt` remote on top:
 | List, read, upload, delete files; create and remove folders | ✅ |
 | Streams of unknown size (`rcat`, `mount`) | ✅ spooled to a temporary file first: the service needs the size up front |
 | Upload | ✅ under a temporary name (`name.partial-<hex>.ext`), then renamed into place: an interrupted upload keeps its path reserved on the service for more than four minutes, so a retry under the same name would fail |
-| Overwrite | ✅ the new version is uploaded under a temporary name, the old one goes to the trash, then the new one is renamed — a failed upload leaves the old file. Names starting with a dot: the old version goes to the trash first, then the new one is uploaded |
+| Overwrite | ✅ the new version is uploaded under a temporary name, the old one is renamed aside (not trashed), the new one is renamed into place, and only then the old one goes to the trash — a failed publish restores the old version, and a crashed update is recovered by the next Put. Names starting with a dot keep the older trash-first path (dot-rename behaviour unverified); use --backup-dir for those |
 | Read from an offset (`mount`, resumed downloads) | ✅ bytes before the offset are skipped on the client — no Range requests |
 | Rename a file within its folder | ✅ server-side, if the extension stays: the service keeps a file's extension on rename, so otherwise rclone copies and deletes |
 | Move between folders, folder moves (`DirMove`) | ✅ server-side, with a rename if the name changes (live 28.11.2026); onto an existing file, or with a new file extension, rclone copies and deletes |
