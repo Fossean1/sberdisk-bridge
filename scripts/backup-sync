@@ -40,6 +40,34 @@ state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/sberdisk-bridge
 state=$state_dir/last-sync-start
 marker=$source_dir/.sberdisk-backup-root
 
+
+# The sberdisk remote behind $remote must set use_upload_time=true,
+# otherwise --update compares sizes only and misses same-size edits.
+# Follows one crypt hop (crypt remote -> its wrapped remote).
+check_use_upload_time() {
+	[ "${SBERDISK_SKIP_CONFIG_CHECK:-0}" = "1" ] && return 0
+	config_dir=${RCLONE_SBERDISK_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-sberdisk}
+	config=$config_dir/rclone.conf
+	[ -f "$config" ] || fail "rclone config $config not found"
+	name=$(printf '%s' "$remote" | cut -d: -f1)
+	hop=0
+	while [ "$hop" -lt 3 ]; do
+		hop=$((hop + 1))
+		section=$(awk -v sec="[$name]" '$0==sec{f=1;next} /^\[/{f=0} f' "$config")
+		[ -n "$section" ] || fail "remote $name not found in $config"
+		type=$(printf '%s\n' "$section" | awk -F= '$1 ~ /^[[:space:]]*type[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')
+		if [ "$type" = "crypt" ]; then
+			wrapped=$(printf '%s\n' "$section" | awk -F= '$1 ~ /^[[:space:]]*remote[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')
+			name=$(printf '%s' "$wrapped" | cut -d: -f1)
+			continue
+		fi
+		v=$(printf '%s\n' "$section" | awk -F= '$1 ~ /^[[:space:]]*use_upload_time[[:space:]]*$/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')
+		[ "$v" = "true" ] || fail "remote $name must set use_upload_time = true in $config (found '$v')"
+		return 0
+	done
+	fail "could not resolve $remote to a sberdisk remote in $config"
+}
+
 fail() {
 	echo "backup-sync: $*" >&2
 	exit 1
@@ -89,6 +117,8 @@ fi
 trap 'rm -f "$lock"' EXIT INT TERM
 
 [ -x "$rclone" ] || fail "$rclone not found; build it first"
+
+check_use_upload_time
 
 if [ "$preflight_only" = "1" ]; then
 	echo "backup-sync: preflight OK (source $real_source, remote $remote)"
