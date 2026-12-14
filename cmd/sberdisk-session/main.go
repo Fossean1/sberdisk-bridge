@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sergio-zerg/sberdisk-bridge/internal/session"
@@ -68,6 +69,19 @@ func classify(err error) string {
 	default:
 		return err.Error()
 	}
+}
+
+// hasAPISession reports whether the header carries an api_session cookie
+// (matched by name, not substring).
+func hasAPISession(cookie string) bool {
+	for pair := range strings.SplitSeq(cookie, ";") {
+		name, _, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if ok && name == "api_session" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // shape describes a cookie header by names and lengths only.
@@ -123,7 +137,7 @@ func readCookieInput(r io.Reader, oneLine bool) (string, error) {
 		return strings.TrimSpace(line), nil
 	}
 
-	data, err := io.ReadAll(r)
+	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
 	if err != nil {
 		return "", err
 	}
@@ -142,7 +156,7 @@ func storeCookie(ctx context.Context, st session.Store, cookie string, force boo
 	// A single truncated pair must never replace a working session, even
 	// with --force: the header the browser sends to apigw always carries
 	// api_session.
-	if !strings.Contains(cookie, "api_session=") {
+	if !hasAPISession(cookie) {
 		say(out, "store: missing api_session cookie (incomplete header); nothing saved")
 
 		return 1
@@ -257,6 +271,15 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int { //n
 
 		return 0
 	case "logout":
+		// The dedicated browser profile is a second credential store
+		// (persistent cookies incl. api_session): wipe it here too so a
+		// direct binary logout matches the shell wrapper semantics.
+		if profile := os.Getenv("SBERDISK_BROWSER_PROFILE"); profile != "" && filepath.Base(profile) == "sberdisk-bridge-browser" {
+			_ = os.RemoveAll(profile)
+		} else if home, err := os.UserHomeDir(); err == nil {
+			_ = os.RemoveAll(filepath.Join(home, ".local/share/sberdisk-bridge-browser"))
+		}
+
 		if err := st.Delete(); err != nil {
 			sayf(out, "logout: %v\n", err)
 

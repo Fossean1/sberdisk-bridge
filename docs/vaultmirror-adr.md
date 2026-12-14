@@ -233,9 +233,11 @@ Minimal, in priority order:
    --update users keep current behaviour.
 2. Cookie injection for arbitrary remote names — done in this fork
    (RCLONE_SBERDISK_COOKIE_REMOTE); upstream it as docs/wrapper convention.
-3. List page size: configurable via list_page_size (default 100, the observed value). A live probe for a larger cnt
-   would cut listing requests for big directories — VaultMirror lists whole
-   trees per run. Needs live observation first (project rule).
+3. List page size: configurable via list_page_size (default 100, the observed value).
+   A live probe (2026-12-14, 1012-object tree) at page sizes 100/500/1000/2
+   returned correct counts at every size (6s/6s/7s/131s, limiter-bound at tiny
+   pages); honouring cnt>100 vs cap-at-100 with client continuation could not
+   be distinguished with at most 100 entries per directory. Keep default 100.
 4. 429 / abuse-403 classification and bounded retry (issue #7, implemented in this fork): VaultMirror
    needs predictable failure so a rate-limited cloud is marked failed for
    this run instead of being retried blindly.

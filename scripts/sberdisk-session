@@ -94,9 +94,9 @@ login)
 	printf 'Paste the FULL Cookie header from a logged-in apigw.sberdisk.ru request (input is hidden): ' >&2
 	if [ -t 0 ]; then stty -echo; fi
 	trap 'stty echo 2>/dev/null || true' EXIT INT TERM
-	trap - EXIT INT TERM
 	IFS= read -r cookie || true
 	if [ -t 0 ]; then stty echo; printf '\n' >&2; fi
+	trap - EXIT INT TERM
 	if [ -z "${cookie:-}" ]; then
 		echo "sberdisk-session: empty cookie, nothing saved" >&2
 		exit 1

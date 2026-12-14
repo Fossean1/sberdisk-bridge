@@ -187,6 +187,10 @@ func redirectPolicy(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("refusing redirect to host %q", req.URL.Hostname())
 	}
 
+	if req.URL.Scheme == "http" && !isLoopback(req.URL.Hostname()) {
+		return fmt.Errorf("refusing redirect to http://%s", req.URL.Host)
+	}
+
 	if len(via) > 0 && via[0].URL.Hostname() != req.URL.Hostname() {
 		req.Header.Del("Cookie")
 	}
@@ -289,6 +293,11 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
+			var uerr *url.Error
+			if errors.As(err, &uerr) {
+				return nil, fmt.Errorf("%s %s: %w", req.Method, redactedPath(req.URL.Path), uerr.Err)
+			}
+
 			return nil, fmt.Errorf("%s %s: %w", req.Method, redactedPath(req.URL.Path), err)
 		}
 

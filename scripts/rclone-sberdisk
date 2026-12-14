@@ -44,7 +44,7 @@ case "$remote_name" in
 	exit 1
 	;;
 esac
-if ! printenv "$cookie_env" >/dev/null 2>&1; then
+if [ -z "$(printenv "$cookie_env" || true)" ]; then
 	cookie_value=""
 	if [ -n "${SBERDISK_COOKIE:-}" ]; then
 		cookie_value="$SBERDISK_COOKIE"

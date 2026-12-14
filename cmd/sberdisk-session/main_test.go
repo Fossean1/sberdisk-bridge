@@ -84,6 +84,8 @@ func TestStoreVerifyBeforeSave(t *testing.T) {
 
 func TestVerifyAndStatus(t *testing.T) {
 	fakeAPI(t)
+	// logout wipes the dedicated browser profile; keep it in a temp dir.
+	t.Setenv("SBERDISK_BROWSER_PROFILE", t.TempDir()+"/sberdisk-bridge-browser")
 
 	st := &memStore{v: goodCookie}
 	var out strings.Builder
