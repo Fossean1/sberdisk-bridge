@@ -1,91 +1,112 @@
 #!/bin/sh
-# sberdisk-session — keep the SberDisk session cookie in the macOS Keychain.
+# sberdisk-session — manage the SberDisk session cookie in the macOS Keychain.
 #
 # The cookie is a browser session cookie with full access to the disk. It is
-# never printed, written to a file or passed on the command line, and never
-# belongs in shell history.
+# never printed, written to a file (except a brief 0600 browser state file
+# that is destroyed on exit) or passed on the command line / in argv.
 #
-#   scripts/sberdisk-session login    # paste the Cookie header at the prompt
-#   scripts/sberdisk-session status
+#   scripts/sberdisk-session browser-login  # sign in in the headed browser;
+#                                           # header piped to verifier/store
+#   scripts/sberdisk-session login          # manual fallback: paste header
+#   scripts/sberdisk-session verify         # read-only API check
+#   scripts/sberdisk-session status         # saved? (names/lengths only)
 #   scripts/sberdisk-session logout
 #
-# SBERDISK_KEYCHAIN_SERVICE and SBERDISK_KEYCHAIN_ACCOUNT are only for tests.
+# store/verify live in bin/sberdisk-session (go build -o bin/sberdisk-session
+# ./cmd/sberdisk-session). The Go command verifies a candidate against the
+# API before saving, so a bad paste never clobbers a working session.
+# Browser note: the Authorization cookie is a session cookie and dies when
+# the browser closes, so extraction happens in the live session via
+# playwright-cli state-save, before close. See scripts/browser-login/.
 set -eu
 
 service=${SBERDISK_KEYCHAIN_SERVICE:-sberdisk-bridge}
 account=${SBERDISK_KEYCHAIN_ACCOUNT:-session-cookie}
 security=/usr/bin/security
-perl=/usr/bin/perl
+self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+bin=${SBERDISK_SESSION_BIN:-$self_dir/../bin/sberdisk-session}
 
 usage() {
 	cat >&2 <<'EOF'
-usage: sberdisk-session login|status|logout
-  login   read the Cookie header with echo off and save it in the Keychain
-  status  report whether a session is saved (never prints it)
-  logout  delete the saved session from the Keychain
+usage: sberdisk-session browser-login|login|verify|status|logout
+  browser-login  open the dedicated browser profile; after sign-in, verify
+                 and save the session Cookie header to the Keychain
+  login          read the full Cookie header with echo off, verify, save
+  verify         check the saved session against the API (read-only)
+  status         report whether a session is saved (never prints secrets)
+  logout         delete the saved session from the Keychain
 EOF
 	exit 2
 }
 
-case ${1:-} in
-login)
-	if [ -x "$perl" ]; then
-		printf 'Paste the Cookie header from a logged-in browser (input is hidden): ' >&2
-		if [ -t 0 ]; then
-			stty -echo
-		fi
-		IFS= read -r cookie || true
-		if [ -t 0 ]; then
-			stty echo
-			printf '\n' >&2
-		fi
-
-		if [ -z "${cookie:-}" ]; then
-			echo "sberdisk-session: empty cookie, nothing saved" >&2
-			exit 1
-		fi
-
-		case "$cookie" in
-		*=*) ;;
-		*)
-			echo "sberdisk-session: that does not look like a Cookie header (no '='); nothing saved" >&2
-			exit 1
-			;;
-		esac
-
-		# security(1) does not take a piped -w prompt from stdin when the
-		# process has a controlling terminal: it opens /dev/tty (getpass(3)
-		# style), so a plain pipe was ignored and security asked again
-		# ("password data for new item:", then "retype password for new
-		# item:"), storing whatever was typed at those prompts instead of
-		# the cookie read above. Detach security from the controlling
-		# terminal first (fork + setsid; macOS has no setsid(1), hence
-		# perl) so it falls back to the stdin pipe. The cookie travels
-		# only on that pipe, never in argv (where ps could show it to
-		# another process of the same user).
-		if ! printf '%s\n%s\n' "$cookie" "$cookie" |
-			"$perl" -e 'use POSIX; my $pid = fork(); die "fork failed\n" unless defined $pid; if ($pid == 0) { POSIX::setsid() or exit 127; exec { $ARGV[0] } @ARGV; exit 127; } waitpid($pid, 0); my $status = $?; exit(($status & 127) == 0 ? $status >> 8 : 1);' -- \
-			"$security" add-generic-password -U -s "$service" -a "$account" -w >/dev/null 2>&1; then
-			echo "sberdisk-session: could not write the Keychain item" >&2
-			exit 1
-		fi
-
-		unset cookie
-	else
-		# No perl to detach security from the terminal: let security ask
-		# itself. It prompts on /dev/tty twice ("password data for new
-		# item:", then "retype password for new item:"); enter the same
-		# Cookie header both times. The cookie is not read by this script
-		# and never appears in argv.
-		printf 'security(1) will now prompt for the Cookie header twice (input is hidden); enter the same value both times.\n' >&2
-		if ! "$security" add-generic-password -U -s "$service" -a "$account" -w; then
-			echo "sberdisk-session: could not write the Keychain item" >&2
-			exit 1
-		fi
+need_bin() {
+	if [ ! -x "$bin" ]; then
+		echo "sberdisk-session: $bin not built; run: go build -o bin/sberdisk-session ./cmd/sberdisk-session" >&2
+		exit 1
 	fi
-	echo "sberdisk-session: saved in the Keychain (service '$service', account '$account')"
+}
+
+browser_login() {
+	need_bin
+	command -v node >/dev/null 2>&1 || { echo "sberdisk-session: node not found" >&2; exit 1; }
+	command -v playwright-cli >/dev/null 2>&1 || { echo "sberdisk-session: playwright-cli not found; install @playwright/cli" >&2; exit 1; }
+	profile=${SBERDISK_BROWSER_PROFILE:-$HOME/.local/share/sberdisk-bridge-browser}
+	timeout_s=${SBERDISK_BROWSER_TIMEOUT_S:-600}
+	mkdir -p "$profile"
+	chmod 700 "$profile" 2>/dev/null || true
+	tmpd=$(mktemp -d "${TMPDIR:-/tmp}/sberdisk-browser.XXXXXX")
+	chmod 700 "$tmpd"
+	trap 'rm -rf "$tmpd"' EXIT INT TERM
+	playwright-cli open https://files.sberdisk.ru --persistent --profile "$profile" --headed >/dev/null 2>&1 || true
+	echo "sberdisk-session: sign in in the browser window; waiting for the session..." >&2
+	# A raw fetch to /profile lacks the app headers (Language/Platform) and
+	# returns 422 even when signed in, so poll the landing path instead:
+	# unauthenticated visits redirect to /auth/login, signed-in lands on /files.
+	deadline=$(( $(date +%s) + timeout_s ))
+	signed_in=0
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		loc=$(playwright-cli eval "location.pathname" 2>/dev/null | grep -o '"[^"]*"' | head -1 || true)
+		case "$loc" in
+		"/files") signed_in=1; break ;;
+		esac
+		sleep 3
+	done
+	if [ "$signed_in" != "1" ]; then
+		echo "sberdisk-session: sign-in not detected (page $loc); nothing saved" >&2
+		playwright-cli close >/dev/null 2>&1 || true
+		exit 1
+	fi
+	playwright-cli state-save "$tmpd/state.json" >/dev/null 2>&1 || true
+	chmod 600 "$tmpd/state.json" 2>/dev/null || true
+	playwright-cli close >/dev/null 2>&1 || true
+	# from-state.mjs writes ONLY the Cookie header to stdout (the pipe into
+	# the verifier/store); names/lengths go to stderr. Trap destroys state.
+	node "$self_dir/browser-login/from-state.mjs" "$tmpd/state.json" | "$bin" store
+}
+
+case ${1:-} in
+browser-login)
+	browser_login
+	;;
+login)
+	need_bin
+	printf 'Paste the FULL Cookie header from a logged-in apigw.sberdisk.ru request (input is hidden): ' >&2
+	if [ -t 0 ]; then stty -echo; fi
+	IFS= read -r cookie || true
+	if [ -t 0 ]; then stty echo; printf '\n' >&2; fi
+	if [ -z "${cookie:-}" ]; then
+		echo "sberdisk-session: empty cookie, nothing saved" >&2
+		exit 1
+	fi
+	printf '%s\n' "$cookie" | "$bin" store
+	unset cookie
+	;;
+verify)
+	need_bin
+	exec "$bin" verify
 	;;
 status)
+	if [ -x "$bin" ]; then exec "$bin" status; fi
 	if "$security" find-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
 		echo "sberdisk-session: a session is saved"
 	else
@@ -94,6 +115,7 @@ status)
 	fi
 	;;
 logout)
+	if [ -x "$bin" ]; then exec "$bin" logout; fi
 	if "$security" delete-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
 		echo "sberdisk-session: deleted"
 	else
