@@ -275,7 +275,7 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int { //n
 		// (persistent cookies incl. api_session): wipe it here too so a
 		// direct binary logout matches the shell wrapper semantics.
 		if profile := os.Getenv("SBERDISK_BROWSER_PROFILE"); profile != "" && filepath.Base(profile) == "sberdisk-bridge-browser" {
-			_ = os.RemoveAll(profile)
+			_ = os.RemoveAll(profile) //nolint:gosec // path constrained to the dedicated browser-profile basename above
 		} else if home, err := os.UserHomeDir(); err == nil {
 			_ = os.RemoveAll(filepath.Join(home, ".local/share/sberdisk-bridge-browser"))
 		}

@@ -293,8 +293,7 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			var uerr *url.Error
-			if errors.As(err, &uerr) {
+			if uerr, ok := errors.AsType[*url.Error](err); ok {
 				return nil, fmt.Errorf("%s %s: %w", req.Method, redactedPath(req.URL.Path), uerr.Err)
 			}
 
