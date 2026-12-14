@@ -74,7 +74,7 @@ func classify(err error) string {
 func shape(cookie string) string {
 	var parts []string
 
-	for _, pair := range strings.Split(cookie, ";") {
+	for pair := range strings.SplitSeq(cookie, ";") {
 		pair = strings.TrimSpace(pair)
 		if pair == "" {
 			continue
@@ -87,8 +87,19 @@ func shape(cookie string) string {
 	return fmt.Sprintf("cookies: %s; total %d chars", strings.Join(parts, ", "), len(cookie))
 }
 
+// say and sayf write CLI output; a failed write to stdout is not actionable.
+func say(w io.Writer, args ...any) {
+	//nolint:errcheck // best-effort CLI output
+	fmt.Fprintln(w, args...)
+}
+
+func sayf(w io.Writer, format string, args ...any) {
+	//nolint:errcheck // best-effort CLI output
+	fmt.Fprintf(w, format, args...)
+}
+
 func usage(w io.Writer) {
-	fmt.Fprint(w, `usage: sberdisk-session <command>
+	sayf(w, `usage: sberdisk-session <command>
 
   status          report whether a session is saved (names/lengths only)
   verify          check the saved session against the API (read-only)
@@ -123,31 +134,40 @@ func readCookieInput(r io.Reader, oneLine bool) (string, error) {
 // storeCookie verifies (unless force) and only then saves the candidate.
 func storeCookie(ctx context.Context, st session.Store, cookie string, force bool, out io.Writer) int {
 	if cookie == "" || !strings.Contains(cookie, "=") {
-		fmt.Fprintln(out, "store: input does not look like a Cookie header (no name=value); nothing saved")
+		say(out, "store: input does not look like a Cookie header (no name=value); nothing saved")
+
+		return 1
+	}
+
+	// A single truncated pair must never replace a working session, even
+	// with --force: the header the browser sends to apigw always carries
+	// api_session.
+	if !strings.Contains(cookie, "api_session=") {
+		say(out, "store: missing api_session cookie (incomplete header); nothing saved")
 
 		return 1
 	}
 
 	if !force {
 		if err := verifyCookie(ctx, cookie); err != nil {
-			fmt.Fprintf(out, "store: verification failed (%s); previously saved session kept\n", classify(err))
+			sayf(out, "store: verification failed (%s); previously saved session kept\n", classify(err))
 
 			return 1
 		}
 	}
 
 	if err := st.Save(cookie); err != nil {
-		fmt.Fprintf(out, "store: save failed: %v\n", err)
+		sayf(out, "store: save failed: %v\n", err)
 
 		return 1
 	}
 
-	fmt.Fprintf(out, "session saved: %s\n", shape(cookie))
+	sayf(out, "session saved: %s\n", shape(cookie))
 
 	return 0
 }
 
-func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
+func run(args []string, in io.Reader, out io.Writer, st session.Store) int { //nolint:gocyclo // CLI dispatch: each case is a few lines
 	ctx := context.Background()
 
 	if len(args) == 0 {
@@ -160,44 +180,44 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
 	case "status":
 		cookie, err := st.Load()
 		if errors.Is(err, session.ErrNone) {
-			fmt.Fprintln(out, "no session saved")
+			say(out, "no session saved")
 
 			return 1
 		}
 
 		if err != nil {
-			fmt.Fprintf(out, "status: %v\n", err)
+			sayf(out, "status: %v\n", err)
 
 			return 1
 		}
 
-		fmt.Fprintf(out, "session saved: %s\n", shape(cookie))
+		sayf(out, "session saved: %s\n", shape(cookie))
 
 		return 0
 	case "verify":
 		cookie, err := st.Load()
 		if errors.Is(err, session.ErrNone) {
-			fmt.Fprintln(out, "verify: no session saved; run login first")
+			say(out, "verify: no session saved; run login first")
 
 			return 1
 		}
 
 		if err != nil {
-			fmt.Fprintf(out, "verify: %v\n", err)
+			sayf(out, "verify: %v\n", err)
 
 			return 1
 		}
 
 		c, err := clientFor(cookie)
 		if err != nil {
-			fmt.Fprintf(out, "verify: %s\n", classify(err))
+			sayf(out, "verify: %s\n", classify(err))
 
 			return 1
 		}
 
 		q, err := c.About(ctx)
 		if err != nil {
-			fmt.Fprintf(out, "verify: %s\n", classify(err))
+			sayf(out, "verify: %s\n", classify(err))
 
 			if errors.Is(err, sberdisk.ErrRateLimited) {
 				return 2
@@ -206,7 +226,7 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
 			return 1
 		}
 
-		fmt.Fprintf(out, "session valid: total=%d used=%d free=%d\n", q.Total, q.Used, q.Total-q.Used)
+		sayf(out, "session valid: total=%d used=%d free=%d\n", q.Total, q.Used, q.Total-q.Used)
 
 		return 0
 	case "store", "login":
@@ -214,7 +234,7 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
 
 		cookie, err := readCookieInput(in, args[0] == "login")
 		if err != nil {
-			fmt.Fprintf(out, "store: read input: %v\n", err)
+			sayf(out, "store: read input: %v\n", err)
 
 			return 1
 		}
@@ -228,22 +248,22 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
 		// the value lands in the caller's variable, not on screen.
 		cookie, err := st.Load()
 		if err != nil {
-			fmt.Fprintln(out, "export: no session saved")
+			say(out, "export: no session saved")
 
 			return 1
 		}
 
-		fmt.Fprintln(out, cookie)
+		say(out, cookie)
 
 		return 0
 	case "logout":
 		if err := st.Delete(); err != nil {
-			fmt.Fprintf(out, "logout: %v\n", err)
+			sayf(out, "logout: %v\n", err)
 
 			return 1
 		}
 
-		fmt.Fprintln(out, "session deleted")
+		say(out, "session deleted")
 
 		return 0
 	default:

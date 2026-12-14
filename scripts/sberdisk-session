@@ -52,6 +52,7 @@ browser_login() {
 	command -v playwright-cli >/dev/null 2>&1 || { echo "sberdisk-session: playwright-cli not found; install @playwright/cli" >&2; exit 1; }
 	profile=${SBERDISK_BROWSER_PROFILE:-$HOME/.local/share/sberdisk-bridge-browser}
 	timeout_s=${SBERDISK_BROWSER_TIMEOUT_S:-600}
+	umask 077
 	mkdir -p "$profile"
 	chmod 700 "$profile" 2>/dev/null || true
 	tmpd=$(mktemp -d "${TMPDIR:-/tmp}/sberdisk-browser.XXXXXX")
@@ -92,6 +93,8 @@ login)
 	need_bin
 	printf 'Paste the FULL Cookie header from a logged-in apigw.sberdisk.ru request (input is hidden): ' >&2
 	if [ -t 0 ]; then stty -echo; fi
+	trap 'stty echo 2>/dev/null || true' EXIT INT TERM
+	trap - EXIT INT TERM
 	IFS= read -r cookie || true
 	if [ -t 0 ]; then stty echo; printf '\n' >&2; fi
 	if [ -z "${cookie:-}" ]; then
@@ -115,12 +118,28 @@ status)
 	fi
 	;;
 logout)
-	if [ -x "$bin" ]; then exec "$bin" logout; fi
-	if "$security" delete-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
+	code=0
+	if [ -x "$bin" ]; then
+		"$bin" logout || code=$?
+	elif "$security" delete-generic-password -s "$service" -a "$account" >/dev/null 2>&1; then
 		echo "sberdisk-session: deleted"
 	else
 		echo "sberdisk-session: no session to delete"
 	fi
+	# The dedicated browser profile is a second credential store (it holds
+	# persistent cookies such as api_session): wipe it so logout really logs
+	# out. Only the dedicated profile path is ever removed.
+	profile=${SBERDISK_BROWSER_PROFILE:-$HOME/.local/share/sberdisk-bridge-browser}
+	case "$profile" in
+	*/sberdisk-bridge-browser)
+		rm -rf "$profile"
+		echo "sberdisk-session: browser profile wiped"
+		;;
+	*)
+		echo "sberdisk-session: custom browser profile path not wiped: $profile" >&2
+		;;
+	esac
+	exit "$code"
 	;;
 *)
 	usage

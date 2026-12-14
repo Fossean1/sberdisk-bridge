@@ -37,8 +37,14 @@ cookie_env="RCLONE_CONFIG_${remote_upper}_COOKIE"
 
 # rclone environment overrides are per remote name, so inject the cookie under
 # the name this config actually uses (default: sberdisk).
-eval "existing_cookie=\${$cookie_env:-}"
-if [ -z "$existing_cookie" ]; then
+# No eval: the remote name is validated and the existing value probed with printenv.
+case "$remote_name" in
+*[!A-Za-z0-9_]*)
+	echo "rclone-sberdisk: invalid RCLONE_SBERDISK_COOKIE_REMOTE '$remote_name'" >&2
+	exit 1
+	;;
+esac
+if ! printenv "$cookie_env" >/dev/null 2>&1; then
 	cookie_value=""
 	if [ -n "${SBERDISK_COOKIE:-}" ]; then
 		cookie_value="$SBERDISK_COOKIE"
