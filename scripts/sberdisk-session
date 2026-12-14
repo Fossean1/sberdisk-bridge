@@ -23,7 +23,7 @@ set -eu
 service=${SBERDISK_KEYCHAIN_SERVICE:-sberdisk-bridge}
 account=${SBERDISK_KEYCHAIN_ACCOUNT:-session-cookie}
 security=/usr/bin/security
-self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 bin=${SBERDISK_SESSION_BIN:-$self_dir/../bin/sberdisk-session}
 
 usage() {

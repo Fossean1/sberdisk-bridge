@@ -36,21 +36,41 @@ cd .. && ./bin/rclone-sberdisk version
 
 ## Сессия
 
-Сессия — cookie браузера. Пароля и обновления нет.
+Сессия — это заголовок Cookie браузера для apigw.sberdisk.ru. Это не одна
+пара: после входа браузер отправляет несколько cookie (api_session на хосте
+apigw, Authorization на родительском домене и аналитические). Сохранение
+только одной пары (например, только Authorization) даёт
+401 InvalidAuthorization. Пароля и обновления нет.
 
-1. Войти на https://files.sberdisk.ru в браузере.
-2. DevTools -> Network -> любой запрос к apigw.sberdisk.ru -> Request Headers ->
-   скопировать значение Cookie целиком.
-3. Запустить scripts/sberdisk-session login и вставить cookie в скрытый ввод.
+Предпочтительный вход (без DevTools):
 
-Cookie хранится в Keychain, элемент sberdisk-bridge / session-cookie. Скрипты
-её не печатают, не пишут в файл и не передают аргументом командной строки. Не
-вставляйте cookie в чат, issue или журнал.
+~~~sh
+go build -o bin/sberdisk-session ./cmd/sberdisk-session
+./scripts/sberdisk-session browser-login   # выделенный headed-профиль браузера;
+                                           # войдите сами (Сбер ID / email, MFA)
+./scripts/sberdisk-session verify          # read-only проверка по API
+~~~
 
-Когда сессия истечёт, rclone вернёт HTTP 401/403. Снова запустите
-scripts/sberdisk-session login. Плановая задача должна остановиться и сообщить
-об этом, а не повторять бесконечно.
+browser-login открывает выделенный персистентный профиль Chromium
+(~/.local/share/sberdisk-bridge-browser, права 0700) через playwright-cli,
+ждёт страницу после входа, извлекает заголовок Cookie, который браузер
+отправил бы на apigw.sberdisk.ru, в живой сессии (cookie Authorization —
+сессионная и умирает при закрытии браузера, поэтому извлечение раньше
+закрытия), передаёт pipe в bin/sberdisk-session store, который проверяет его
+по живому API и только затем пишет элемент Keychain
+(sberdisk-bridge / session-cookie). Неудачная проверка сохраняет предыдущую
+сессию. Значения cookie не печатаются и не журналируются (только имена и
+длины); кратковременный файл состояния браузера с правами 0600 уничтожается
+при выходе.
 
+Ручной запасной путь: войти на https://files.sberdisk.ru, DevTools -> Network
+-> любой запрос к apigw.sberdisk.ru -> скопировать значение Cookie **целиком**,
+затем scripts/sberdisk-session login и вставить в скрытый ввод. Проверка та же.
+
+Команды: status (сохранено? только имена/длины), verify (read-only проверка;
+exit 1 = недействительна/истекла, 2 = ограниченна по частоте), logout. Когда
+сессия истекает, rclone падает с HTTP 401/403: повторно browser-login.
+Плановая задача должна остановиться и сообщить, а не повторять бесконечно.
 ## Изолированный конфиг
 
 Держите конфиг форка отдельно от ~/.config/rclone/rclone.conf:

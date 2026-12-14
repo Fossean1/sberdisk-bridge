@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck disable=SC2016 # $RECYCLE.BIN excludes are literal single-quoted patterns
 # backup-sync — one-way, encrypted backup of a mounted disk to SberDisk.
 #
 # It is deliberately a thin wrapper around rclone: no custom upload engine, no
@@ -30,7 +31,7 @@ remote=${SBERDISK_REMOTE:-}
 max_delete=${SBERDISK_MAX_DELETE:-100}
 dry_run=${DRY_RUN:-0}
 preflight_only=${SBERDISK_PREFLIGHT_ONLY:-0}
-self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 rclone=${SBERDISK_RCLONE:-$self_dir/rclone-sberdisk}
 log_dir=${SBERDISK_LOG_DIR:-$HOME/Library/Logs/sberdisk-bridge}
 log=$log_dir/backup.log
@@ -58,7 +59,7 @@ esac
 [ ! -L "$source_dir" ] || fail "source $source_dir is a symlink"
 
 # Never treat the system disk or the home directory as the backup source.
-real_source=$(CDPATH= cd -- "$source_dir" && pwd -P)
+real_source=$(CDPATH='' cd -- "$source_dir" && pwd -P)
 [ "$real_source" != "/" ] || fail "refusing to use / as the source"
 case "$real_source" in
 "$HOME" | "$HOME"/*) fail "refusing to use the home directory as the source" ;;

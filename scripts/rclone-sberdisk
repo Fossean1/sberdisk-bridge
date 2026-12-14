@@ -18,7 +18,7 @@
 # or the binary with RCLONE_SBERDISK_BIN.
 set -eu
 
-self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 bin=${RCLONE_SBERDISK_BIN:-$self_dir/../bin/rclone-sberdisk}
 config_dir=${RCLONE_SBERDISK_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rclone-sberdisk}
 cache_dir=${RCLONE_SBERDISK_CACHE_DIR:-$HOME/Library/Caches/rclone-sberdisk}

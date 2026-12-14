@@ -35,21 +35,42 @@ does not replace /opt/homebrew/bin/rclone.
 
 ## Session
 
-The session is a browser cookie. There is no password and no refresh.
+The session is a browser cookie header sent to apigw.sberdisk.ru. It is not a
+single pair: after sign-in the browser sends several cookies (api_session on
+the apigw host, Authorization on the parent domain, plus analytics cookies).
+Saving only one pair (for example only Authorization) fails with
+401 InvalidAuthorization. There is no password and no refresh.
 
-1. Sign in at https://files.sberdisk.ru in a browser.
-2. Open DevTools -> Network -> any request to apigw.sberdisk.ru -> Request
-   Headers -> copy the whole Cookie value.
-3. Run scripts/sberdisk-session login and paste it at the hidden prompt.
+Preferred sign-in (no DevTools):
 
-The cookie is stored in the Keychain item sberdisk-bridge / session-cookie. It is
-never printed, written to a file or passed as a command-line argument by the
-scripts. Do not paste it into a chat, an issue or a log.
+~~~sh
+go build -o bin/sberdisk-session ./cmd/sberdisk-session
+./scripts/sberdisk-session browser-login   # dedicated headed browser profile;
+                                           # sign in there yourself (Sber ID /
+                                           # email, MFA if prompted)
+./scripts/sberdisk-session verify          # read-only API check
+~~~
 
-When the session expires, rclone fails with HTTP 401/403. Run
-scripts/sberdisk-session login again. A scheduled job should stop and report,
-not retry forever.
+browser-login opens a dedicated persistent Chromium profile
+(~/.local/share/sberdisk-bridge-browser, mode 0700) via playwright-cli,
+waits for the signed-in landing page, extracts the Cookie header the browser
+would send to apigw.sberdisk.ru in the live session (the Authorization cookie
+is a session cookie and dies when the browser closes, so extraction happens
+before close), pipes it to bin/sberdisk-session store, which verifies it
+against the live API and only then writes the Keychain item
+(sberdisk-bridge / session-cookie). A failed verification keeps the previous
+session. Cookie values are never printed or logged (names/lengths only); the
+brief 0600 browser state file is destroyed on exit.
 
+Manual fallback: sign in at https://files.sberdisk.ru, open DevTools ->
+Network -> any request to apigw.sberdisk.ru -> copy the **whole** Cookie
+header value, then run scripts/sberdisk-session login and paste it at the
+hidden prompt. It is verified the same way before saving.
+
+Commands: status (saved? names/lengths only), verify (read-only check;
+exit 1 = invalid/expired, 2 = rate limited), logout. When the session
+expires, rclone fails with HTTP 401/403: re-run browser-login. A scheduled
+job should stop and report, not retry forever.
 ## Isolated configuration
 
 Keep the fork's config out of ~/.config/rclone/rclone.conf:
