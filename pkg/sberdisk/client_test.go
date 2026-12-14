@@ -194,3 +194,107 @@ func TestClient_ListPageSizeOption(t *testing.T) {
 		t.Fatalf("List returned %d items, want 5 across pages of 2", len(items))
 	}
 }
+
+func TestClient_RejectsOffAllowlistURLs(t *testing.T) {
+	t.Parallel()
+
+	for _, raw := range []string{
+		"https://evil.example.com",
+		"http://apigw.sberdisk.ru",
+		"https://sberdisk.ru.evil.com",
+		"https://apigw.sberdisk.ru@evil.com",
+	} {
+		if _, err := New(testCookie, WithBaseURLs(raw, raw)); err == nil {
+			t.Fatalf("New with base %q: want allowlist error", raw)
+		}
+	}
+
+	// Loopback (fake service) and the real hosts are accepted.
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+
+	if _, err := New(testCookie, WithBaseURLs(srv.URL, srv.URL)); err != nil {
+		t.Fatalf("New loopback: %v", err)
+	}
+
+	if _, err := New(testCookie); err != nil {
+		t.Fatalf("New defaults: %v", err)
+	}
+}
+
+func TestClient_OpenRejectsEvilDownloadURL(t *testing.T) {
+	t.Parallel()
+
+	fd := newFakeDisk(t)
+	it := fd.add("/a.txt", false, []byte("hello"))
+	it.DownloadURL = "https://evil.example.com/steal"
+
+	c := fd.client(t)
+
+	if _, err := c.OpenItem(t.Context(), it); err == nil {
+		t.Fatal("OpenItem with evil download URL: want error")
+	}
+}
+
+func TestClient_ListWhenServerCapsPageSize(t *testing.T) {
+	t.Parallel()
+
+	fd := newFakeDisk(t)
+	fd.SetMaxPageSize(2)
+
+	for i := range 5 {
+		fd.add("/c"+string(rune('a'+i))+".txt", false, []byte("x"))
+	}
+
+	c, err := New(testCookie, WithBaseURLs(fd.URL, fd.URL), WithRateLimit(0, 0), WithListPageSize(500))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	items, err := c.List(t.Context(), "/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if len(items) != 5 {
+		t.Fatalf("List returned %d items, want 5 (server-capped paging)", len(items))
+	}
+}
+
+func TestClient_Abuse403IsRateLimitedAndCapped(t *testing.T) {
+	oldBase, oldMax := retryBaseDelay, maxRetryWait
+	retryBaseDelay = time.Millisecond
+	maxRetryWait = 50 * time.Millisecond
+	defer func() { retryBaseDelay, maxRetryWait = oldBase, oldMax }()
+
+	var gets atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		gets.Add(1)
+		w.Header().Set("Retry-After", "86400")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"AccountTemporaryBlocked"}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(testCookie, WithBaseURLs(srv.URL, srv.URL), WithRateLimit(0, 0))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	start := time.Now()
+	_, err = c.About(t.Context())
+
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("About took %v; huge Retry-After must not park the client", time.Since(start))
+	}
+
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("error = %v, want ErrRateLimited (abuse 403)", err)
+	}
+
+	if gets.Load() != 1 {
+		t.Fatalf("GETs = %d, want 1 (Retry-After above cap aborts retry)", gets.Load())
+	}
+}

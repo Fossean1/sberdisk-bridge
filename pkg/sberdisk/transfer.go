@@ -43,6 +43,12 @@ func (c *Client) OpenItem(ctx context.Context, it Item) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("open %s: %w: no download url", it.Path(), ErrNotFound)
 	}
 
+	// The download URL comes from the service response; never send the
+	// session cookie to an off-allowlist host (see validateServiceURL).
+	if err := validateServiceURL(it.DownloadURL); err != nil {
+		return nil, fmt.Errorf("open %s: %w", it.Path(), err)
+	}
+
 	req, err := c.newRequest(ctx, http.MethodGet, it.DownloadURL, nil, "")
 	if err != nil {
 		return nil, err
@@ -103,6 +109,10 @@ func (c *Client) Upload(ctx context.Context, p string, r io.Reader, size int64, 
 		return UploadResult{}, fmt.Errorf("upload %s: empty session id", p)
 	}
 
+	if !validSessionID(sess.SessionID) {
+		return UploadResult{}, fmt.Errorf("upload %s: invalid session id from service", p)
+	}
+
 	// Step 2: stream the bytes as multipart form data.
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
@@ -131,6 +141,19 @@ func (c *Client) Upload(ctx context.Context, p string, r io.Reader, size int64, 
 	}
 
 	return UploadResult{FileID: sess.FileID, Path: sess.FilePath, Size: size}, nil
+}
+
+// validSessionID reports whether id is safe to interpolate into a URL path.
+func validSessionID(id string) bool {
+	for _, ch := range id {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_':
+		default:
+			return false
+		}
+	}
+
+	return id != ""
 }
 
 func writeMultipart(mw *multipart.Writer, name string, r io.Reader) error {

@@ -54,7 +54,9 @@ func rateLimitCode(code string) bool {
 	c := strings.ToLower(code)
 
 	return strings.Contains(c, "ratelimit") || strings.Contains(c, "too many") ||
-		strings.Contains(c, "toomany") || strings.Contains(c, "frequent")
+		strings.Contains(c, "toomany") || strings.Contains(c, "frequent") ||
+		strings.Contains(c, "blocked") || strings.Contains(c, "abuse") ||
+		strings.Contains(c, "temporary")
 }
 
 // retryable reports whether a GET may be retried after this error: rate
@@ -120,7 +122,7 @@ func (e *APIError) Is(target error) bool {
 func newAPIError(req *http.Request, resp *http.Response) error {
 	apiErr := &APIError{
 		Method:     req.Method,
-		Path:       req.URL.Path,
+		Path:       redactedPath(req.URL.Path),
 		StatusCode: resp.StatusCode,
 		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
 	}

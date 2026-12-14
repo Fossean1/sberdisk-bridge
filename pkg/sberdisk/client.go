@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -116,7 +118,90 @@ func New(cookie string, opts ...Option) (*Client, error) {
 		opt(c)
 	}
 
+	if c.pageSize <= 0 {
+		c.pageSize = DefaultListPageSize
+	}
+
+	if err := validateServiceURL(c.apiURL); err != nil {
+		return nil, err
+	}
+
+	if err := validateServiceURL(c.uploadURL); err != nil {
+		return nil, err
+	}
+
+	if c.httpClient.CheckRedirect == nil {
+		c.httpClient.CheckRedirect = redirectPolicy
+	}
+
 	return c, nil
+}
+
+// allowedHost reports whether host may receive the session cookie: the
+// service domain *.sberdisk.ru (loopback is allowed for the fake service
+// in tests via WithBaseURLs).
+func allowedHost(host string) bool {
+	host = strings.ToLower(host)
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+
+	return host == "sberdisk.ru" || strings.HasSuffix(host, ".sberdisk.ru")
+}
+
+func isLoopback(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+// validateServiceURL enforces the allowlist for API/upload/download URLs:
+// https everywhere except loopback (tests), host within *.sberdisk.ru.
+func validateServiceURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid service URL %q: %w", raw, err)
+	}
+
+	if !allowedHost(u.Hostname()) {
+		return fmt.Errorf("service URL host %q is not within sberdisk.ru", u.Hostname())
+	}
+
+	if u.Scheme == "http" && isLoopback(u.Hostname()) {
+		return nil
+	}
+
+	if u.Scheme != "https" {
+		return fmt.Errorf("service URL %q must use https", raw)
+	}
+
+	return nil
+}
+
+// redirectPolicy refuses redirects off the allowlist and strips the session
+// cookie whenever the host changes.
+func redirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+
+	if !allowedHost(req.URL.Hostname()) {
+		return fmt.Errorf("refusing redirect to host %q", req.URL.Hostname())
+	}
+
+	if len(via) > 0 && via[0].URL.Hostname() != req.URL.Hostname() {
+		req.Header.Del("Cookie")
+	}
+
+	return nil
+}
+
+// redactedPath hides upload session ids in error messages/logs.
+func redactedPath(p string) string {
+	const marker = "/upload/file/"
+	if i := strings.Index(p, marker); i >= 0 {
+		return p[:i+len(marker)] + "***"
+	}
+
+	return p
 }
 
 // newRequest builds a request with the headers the service requires.
@@ -147,6 +232,9 @@ func (c *Client) newRequest(ctx context.Context, method, url string, body io.Rea
 var (
 	retryBaseDelay = 200 * time.Millisecond
 	maxGetRetries  = 3
+	// maxRetryWait caps a single Retry-After wait; longer values surface as
+	// ErrRateLimited instead of parking a GET for hours.
+	maxRetryWait = 2 * time.Minute
 )
 
 // jitter returns a random delay in [0, bound] (crypto/rand; it only spreads
@@ -201,7 +289,7 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
+			return nil, fmt.Errorf("%s %s: %w", req.Method, redactedPath(req.URL.Path), err)
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
@@ -218,10 +306,15 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 
+		wait := retryWait(err, attempt)
+		if wait > maxRetryWait {
+			return nil, err
+		}
+
 		select {
 		case <-req.Context().Done():
 			return nil, req.Context().Err()
-		case <-time.After(retryWait(err, attempt)):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -264,7 +357,7 @@ func (c *Client) doJSON(ctx context.Context, method, url string, in, out any) er
 		return nil
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil && !errors.Is(err, io.EOF) {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("decode response: %w", err)
 	}
 
