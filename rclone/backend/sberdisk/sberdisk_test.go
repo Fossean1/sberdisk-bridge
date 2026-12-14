@@ -604,7 +604,7 @@ func leftovers(t *testing.T, root string) []string {
 	var out []string
 
 	for _, p := range srv.Paths() {
-		if strings.HasPrefix(p, "/"+root+"/") && (strings.Contains(p, "~bak-") || strings.Contains(p, "partial-")) {
+		if strings.HasPrefix(p, "/"+root+"/") && (strings.Contains(p, "~sdbak-") || strings.Contains(p, "partial-")) {
 			out = append(out, p)
 		}
 	}
@@ -685,7 +685,7 @@ func TestUpdateCrashRecovery(t *testing.T) {
 		t.Fatalf("after recovery put: content = %q, want NEW", data)
 	}
 
-	if lo := leftovers(t, "unit-rollback"); len(lo) != 0 {
+	if lo := leftovers(t, "unit-crash"); len(lo) != 0 {
 		t.Fatalf("leftovers after recovery: %v", lo)
 	}
 }

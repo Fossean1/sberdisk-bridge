@@ -26,9 +26,9 @@ func TestPartialName(t *testing.T) {
 		base, want string
 		ok         bool
 	}{
-		{base: "file name.txt", want: "file name.partial-1a2b.txt", ok: true},
-		{base: "Makefile", want: "Makefile~partial-1a2b", ok: true},
-		{base: "a.tar.gz", want: "a.tar.partial-1a2b.gz", ok: true},
+		{base: "file name.txt", want: "file name.sdpartial-1a2b.txt", ok: true},
+		{base: "Makefile", want: "Makefile~sdpartial-1a2b", ok: true},
+		{base: "a.tar.gz", want: "a.tar.sdpartial-1a2b.gz", ok: true},
 		{base: ".bashrc", ok: false},
 	}
 

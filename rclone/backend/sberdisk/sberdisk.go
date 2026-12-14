@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -248,6 +249,10 @@ func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, e
 	}
 
 	f := &Fs{name: name, root: strings.Trim(root, "/"), opt: *opt, client: client}
+
+	if slices.Contains(strings.Split(f.root, "/"), "..") {
+		return nil, fmt.Errorf("invalid root %q", root)
+	}
 	f.features = (&fs.Features{
 		CanHaveEmptyDirectories: true,
 		ReadMimeType:            true,
@@ -311,6 +316,11 @@ func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	entries := make(fs.DirEntries, 0, len(items))
 
 	for _, it := range items {
+		if it.Name == "" || it.Name == "." || it.Name == ".." || strings.Contains(it.Name, "/") ||
+			strings.ContainsFunc(it.Name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, fmt.Errorf("invalid name %q from service in %q", it.Name, dir)
+		}
+
 		remote := path.Join(dir, f.opt.Enc.ToStandardName(it.Name))
 		if it.IsFolder {
 			entries = append(entries, fs.NewDir(remote, parseTime(it)).SetID(strconv.FormatInt(it.ID, 10)))
@@ -959,7 +969,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 
 // partialName returns the temporary name putNew and Update upload to before
 // renaming it to base. It keeps base's extension, because a rename keeps the old one
-// ("x.partial-1a2b.txt" and "Makefile~partial-1a2b" renamed to "x.txt" and
+// ("x.sdpartial-1a2b.txt" and "Makefile~sdpartial-1a2b" renamed to "x.txt" and
 // "Makefile" were checked live). ok is false for names that start with a dot.
 func partialName(base, suffix string) (name string, ok bool) {
 	if strings.HasPrefix(base, ".") {
@@ -968,10 +978,10 @@ func partialName(base, suffix string) (name string, ok bool) {
 
 	ext := path.Ext(base)
 	if ext == "" {
-		return base + "~partial-" + suffix, true
+		return base + "~sdpartial-" + suffix, true
 	}
 
-	return strings.TrimSuffix(base, ext) + ".partial-" + suffix + ext, true
+	return strings.TrimSuffix(base, ext) + ".sdpartial-" + suffix + ext, true
 }
 
 // backupNameFor returns the aside name Update renames the old version to
@@ -980,15 +990,16 @@ func partialName(base, suffix string) (name string, ok bool) {
 func backupNameFor(base, suffix string) string {
 	ext := path.Ext(base)
 	if ext == "" {
-		return base + "~bak-" + suffix
+		return base + "~sdbak-" + suffix
 	}
 
-	return strings.TrimSuffix(base, ext) + "~bak-" + suffix + ext
+	return strings.TrimSuffix(base, ext) + "~sdbak-" + suffix + ext
 }
 
 // tempBaseOf extracts the final base name from a temporary name made by
-// partialName or backupNameFor ("x.partial-ab12.txt" / "x~bak-ab12.txt" ->
-// "x.txt"). ok is false for ordinary names.
+// partialName or backupNameFor. Markers carry an "sd" namespace so ordinary
+// user files are vanishingly unlikely to match; anything else returns
+// ok=false and is never touched by recovery. ok reports ext-less forms too.
 func tempBaseOf(name, marker string) (string, bool) {
 	idx := strings.Index(name, marker)
 	if idx <= 0 {
@@ -996,21 +1007,17 @@ func tempBaseOf(name, marker string) (string, bool) {
 	}
 
 	rest := name[idx+len(marker):]
-	ext := ""
+	hexPart, ext := rest, ""
 
-	if dot := strings.Index(rest, "."); marker == ".partial-" && dot >= 0 {
-		ext = rest[dot:]
-		rest = rest[:dot]
-	} else if dot := strings.Index(rest, "."); marker == "~bak-" && dot >= 0 {
-		ext = rest[dot:]
-		rest = rest[:dot]
+	if dot := strings.Index(rest, "."); dot >= 0 {
+		hexPart, ext = rest[:dot], rest[dot:]
 	}
 
-	if len(rest) != 12 {
+	if len(hexPart) != 12 {
 		return "", false
 	}
 
-	if _, err := hex.DecodeString(rest); err != nil {
+	if _, err := hex.DecodeString(hexPart); err != nil {
 		return "", false
 	}
 
@@ -1018,8 +1025,8 @@ func tempBaseOf(name, marker string) (string, bool) {
 }
 
 // recoverRemote cleans up after a crashed Update for remote: a backup object
-// ("~bak-") left while the final name is missing is renamed back into place;
-// one left after a successful publish is trashed; leftover ".partial-"
+// ("~sdbak-") left while the final name is missing is renamed back into place;
+// one left after a successful publish is trashed; leftover ".sdpartial-"
 // uploads are trashed. Called by Put before the object is looked up.
 func (f *Fs) recoverRemote(ctx context.Context, remote string) error {
 	abs := f.abs(remote)
@@ -1058,12 +1065,25 @@ func (f *Fs) recoverRemote(ctx context.Context, remote string) error {
 
 // recoverOne handles one directory item during recovery and reports whether
 // the final name exists afterwards (it renamed a backup object back).
+// trashLeftover trashes a leftover temporary object, ignoring already-gone.
+func (f *Fs) trashLeftover(ctx context.Context, it sberdisk.Item, label string) error {
+	if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
+		return fmt.Errorf("trash leftover %s %s: %w", label, it.Name, err)
+	}
+
+	return nil
+}
+
 func (f *Fs) recoverOne(ctx context.Context, it sberdisk.Item, abs, base string, baseExists bool) (bool, error) {
+	if it.IsFolder {
+		return false, nil // recovery only ever touches files it created
+	}
+
 	if it.Name == base {
 		return true, nil
 	}
 
-	if bakBase, ok := tempBaseOf(it.Name, "~bak-"); ok && bakBase == base {
+	if bakBase, ok := tempBaseOf(it.Name, "~sdbak-"); ok && bakBase == base {
 		if !baseExists {
 			if err := f.client.Rename(ctx, it.ID, base); err != nil {
 				return false, fmt.Errorf("recover %s from %s: %w", abs, it.Name, err)
@@ -1072,16 +1092,24 @@ func (f *Fs) recoverOne(ctx context.Context, it sberdisk.Item, abs, base string,
 			return true, nil
 		}
 
-		if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
-			return false, fmt.Errorf("trash leftover backup %s: %w", it.Name, err)
+		if err := f.trashLeftover(ctx, it, "backup"); err != nil {
+			return false, err
 		}
 
 		return false, nil
 	}
 
-	if partBase, ok := tempBaseOf(it.Name, ".partial-"); ok && partBase == base {
-		if err := f.trash(ctx, it.ID); err != nil && !errors.Is(err, sberdisk.ErrNotFound) {
-			return false, fmt.Errorf("trash leftover partial %s: %w", it.Name, err)
+	if partBase, ok := tempBaseOf(it.Name, ".sdpartial-"); ok && partBase == base {
+		if err := f.trashLeftover(ctx, it, "partial"); err != nil {
+			return false, err
+		}
+
+		return false, nil
+	}
+
+	if partBase, ok := tempBaseOf(it.Name, "~sdpartial-"); ok && partBase == base {
+		if err := f.trashLeftover(ctx, it, "partial"); err != nil {
+			return false, err
 		}
 	}
 

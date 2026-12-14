@@ -60,6 +60,7 @@ type Server struct {
 	ghostLists int     // trashed items stay listed for this many listings
 	ghosts     []ghost // trashed items still listed
 
+	maxPageSize     int // if >0, cap on listing page size (pagination tests)
 	renameSeen      int // rename requests seen (fault injection)
 	failRenameAt    int // renameSeen value from which renames fail (0 = none)
 	failRenameCount int // how many renames to fail from failRenameAt
@@ -109,6 +110,15 @@ func Start() *Server {
 	s.URL = s.srv.URL
 
 	return s
+}
+
+// SetMaxPageSize caps the listing page size the fake will honor,
+// simulating a service that ignores larger cnt values.
+func (s *Server) SetMaxPageSize(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.maxPageSize = n
 }
 
 // FailRenames makes the rename requests after skip successful ones fail
@@ -249,6 +259,9 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cnt, _ := strconv.Atoi(r.URL.Query().Get("cnt"))
+	if s.maxPageSize > 0 && cnt > s.maxPageSize {
+		cnt = s.maxPageSize
+	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 
 	var all []item
