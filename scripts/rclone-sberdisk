@@ -42,6 +42,8 @@ if [ -z "$existing_cookie" ]; then
 	cookie_value=""
 	if [ -n "${SBERDISK_COOKIE:-}" ]; then
 		cookie_value="$SBERDISK_COOKIE"
+	elif [ -x "$self_dir/../bin/sberdisk-session" ] && cookie_value=$("$self_dir/../bin/sberdisk-session" export 2>/dev/null); then
+		:
 	elif command -v /usr/bin/security >/dev/null 2>&1 &&
 		cookie_value=$(/usr/bin/security find-generic-password -s "$service" -a "$account" -w 2>/dev/null); then
 		:

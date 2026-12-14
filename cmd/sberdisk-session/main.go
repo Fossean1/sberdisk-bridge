@@ -95,6 +95,7 @@ func usage(w io.Writer) {
   store [--force] read the full Cookie header from stdin, verify it, then
                   save it to the Keychain (a failed verify keeps the old one)
   login           read one Cookie header line from stdin, then store it
+  export          print the saved Cookie header to stdout (for wrappers)",
   logout          delete the saved session from the Keychain
 `)
 }
@@ -219,6 +220,22 @@ func run(args []string, in io.Reader, out io.Writer, st session.Store) int {
 		}
 
 		return storeCookie(ctx, st, cookie, force, out)
+	case "export":
+		// Print the cookie to stdout — for the rclone wrapper, which captures
+		// it into an environment variable. Keychain ACLs created by this
+		// binary do not let security(1) read the item without a GUI prompt,
+		// so cross-tool reads go through the creator. Never use interactively:
+		// the value lands in the caller's variable, not on screen.
+		cookie, err := st.Load()
+		if err != nil {
+			fmt.Fprintln(out, "export: no session saved")
+
+			return 1
+		}
+
+		fmt.Fprintln(out, cookie)
+
+		return 0
 	case "logout":
 		if err := st.Delete(); err != nil {
 			fmt.Fprintf(out, "logout: %v\n", err)
