@@ -233,13 +233,13 @@ Minimal, in priority order:
    --update users keep current behaviour.
 2. Cookie injection for arbitrary remote names — done in this fork
    (RCLONE_SBERDISK_COOKIE_REMOTE); upstream it as docs/wrapper convention.
-3. List page size: listPageSize=100 is fixed. A live probe for a larger cnt
+3. List page size: configurable via list_page_size (default 100, the observed value). A live probe for a larger cnt
    would cut listing requests for big directories — VaultMirror lists whole
    trees per run. Needs live observation first (project rule).
-4. 429 / abuse-403 classification and bounded retry (issue #7): VaultMirror
+4. 429 / abuse-403 classification and bounded retry (issue #7, implemented in this fork): VaultMirror
    needs predictable failure so a rate-limited cloud is marked failed for
    this run instead of being retried blindly.
-5. Rename-failure fault-injection test (issue #5): prove the overwrite
+5. Rename-failure fault-injection test (issue #5, implemented in this fork): prove the overwrite
    window end state; under VaultMirror the old object sits in backup/run-id,
    so the test asserts recoverability via the backup path.
 6. Keep returning hash.None honestly (already the case). Never fabricate

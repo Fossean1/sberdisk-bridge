@@ -204,3 +204,33 @@ paste the complete Cookie header from an apigw.sberdisk.ru request.
 Backend work in this cycle (issues #5/#6/#7, list page size) was completed
 and tested on the fake service; it does not depend on the live session.
 Load tests (100/1,000 files, 300 MiB) remain pending the valid header.
+## Addendum 2026-12-14 (live matrix PASS)
+
+Root cause of the earlier 401s, established from the live browser session
+(metadata only): after sign-in the browser sends apigw.sberdisk.ru a whole
+cookie set — api_session (apigw host, httpOnly) plus Authorization (parent
+domain sberdisk.ru, httpOnly, 661 chars) plus analytics cookies. The
+previously saved value was a single Authorization pair of 114 chars — not
+that header — so the API correctly rejected it. A second subtlety:
+Authorization is a session cookie; closing the browser discards it, so
+extraction must happen in the live session, before close.
+
+Implemented: scripts/sberdisk-session browser-login (dedicated persistent
+Chromium profile via playwright-cli; state-save in the live session to a
+0600 temp file; header piped to bin/sberdisk-session store, which verifies
+against the live API before writing the Keychain; failed verification keeps
+the previous session). verify/status/logout also delegate to the Go command.
+Keychain ACL note: items written by the Go binary are not readable by
+security(1) without a GUI prompt, so scripts/rclone-sberdisk reads the
+cookie via sberdisk-session export (creator binary) into an env var.
+
+Live result: ./scripts/live-matrix.sh — ALL PASS on the real service
+(root audit-20261214-125556, 53 s): about, initial sync, no-op sync (nothing
+to transfer), encrypted plain names, same-size edit with newer mtime,
+backup-dir previous version restored, rename, delete kept in backup with
+matching SHA-256, whole-tree restore SHA-256 match, empty dir present,
+cleanup purge. Quota at test time: total 1115617755136 bytes, used 0.
+
+Load tests (100 / 1,000 files, one 300 MiB file) were then run against a
+separate audit-load-* root; results are recorded in the final report and
+the load log referenced there, not in this document.
