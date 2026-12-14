@@ -234,3 +234,31 @@ cleanup purge. Quota at test time: total 1115617755136 bytes, used 0.
 Load tests (100 / 1,000 files, one 300 MiB file) were then run against a
 separate audit-load-* root; results are recorded in the final report and
 the load log referenced there, not in this document.
+## Addendum 2026-12-14 (load tests, live)
+
+Separate root audit-load-20261214-125706, crypt remote, synthetic data,
+backend requests_per_second=4 (single limiter), transfers/checkers 4.
+Request counts are limiter-derived estimates (duration x 4/s when saturated);
+the client does not expose a request counter and --dump headers must not be
+used with a real session (it prints the Cookie header).
+
+| Phase | Wall | CPU (user+sys) | Max RSS | Transfers |
+|---|---|---|---|---|
+| 100 files initial | 130.4 s | 0.92 s | 102825984 B (~98 MiB) | 100 files, ~500 req est. |
+| 100 files no-op | 2 s | — | — | nothing to transfer |
+| +900 files (1000 total) initial | 1142 s (19.0 min) | 7.66 s | 102023168 B (~97 MiB) | 900 files, ~4500 req est. |
+| 1000 files no-op | 6 s | — | — | nothing to transfer |
+| 300 MiB upload (copyto) | 31.1 s (~10.1 MB/s) | 4.16 s | 98353152 B (~94 MiB) | TMPDIR max 0 KiB |
+| 300 MiB download (cat+sha256) | 52 s (~6.0 MB/s incl. hashing) | — | — | SHA-256 match |
+
+Effective rate ~0.75 files/s for small files is limiter-bound: a file costs
+roughly four requests (listing/stat, upload session, upload, rename) at
+4 req/s. No-op scans are listing-only and fast (1000 files in 6 s).
+Listing page probe on the 1012-object tree: page sizes 100/500/1000 all
+returned 1012 objects in 6-7 s; page size 2 also returned 1012 in 131 s
+(correct pagination, limiter-bound). With at most 100 entries per directory
+the probe cannot distinguish server honouring cnt>100 from capping at 100
+with client-side continuation; either way counts are correct — keep the
+default 100. Temporary disk during the 300 MiB known-size upload stayed
+0 KiB (streaming, no spool). Test root purged afterwards (objects remain
+in the 30-day service trash; about then showed used=316946216 B, all trash).
