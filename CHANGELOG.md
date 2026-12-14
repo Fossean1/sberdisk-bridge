@@ -9,6 +9,8 @@ request titles and labels.
 ## [Unreleased]
 
 ### Added
+- `sberdisk-session` Go command (`bin/sberdisk-session`): status/verify/store/login via `scripts/sberdisk-session`, with verify-before-save (a failed candidate never clobbers the saved session), `api_session` shape requirement, and a `browser-login` flow (dedicated Playwright Chromium profile; header extracted in the live session and piped to the verifier; never printed).
+- Host allowlist for the session cookie: API/upload/download URLs must be https on sberdisk.ru (loopback allowed for tests), redirects off-allowlist are refused and the cookie is stripped on host change, upload session ids are validated and redacted in errors.
 - Rate-limit handling in the client: `ErrRateLimited`, `Retry-After` parsing, and bounded GET retries with exponential backoff and jitter (POSTs are never retried; upload sessions are not idempotent).
 - Backend option `list_page_size` (default 100, the observed value; larger values need a live probe) and a `WithListPageSize` client option.
 - `scripts/live-matrix.sh`: synthetic-data acceptance matrix (rehearsed on the fake service; live run pending a valid full Cookie header).
@@ -18,6 +20,9 @@ request titles and labels.
 - An encrypted-backup audit and runbook in `docs/audit-2026-12.md` and `docs/backup.md`, and Keychain/isolation scripts `scripts/sberdisk-session`, `scripts/rclone-sberdisk` and `scripts/backup-sync`. The guarded wrapper adds a recent pass that closes the one-second window for an edit made during the scan.
 
 ### Fixed
+- Listing page-size handling when the service caps `cnt` below the requested value (no silent truncation in raised-page-size mode), a 2-minute cap on Retry-After waits, abuse-403 (temporary-block codes) classified as rate limiting, response-body size limit (32 MiB) for JSON calls, and a page-count guard.
+- Overwrite recovery hardening: temporary markers are namespaced (~sdbak-/.sdpartial-), recovery never touches folders, ext-less partial leftovers are cleaned too, and service listing names are validated.
+- `scripts/sberdisk-session logout` also wipes the dedicated browser profile; `scripts/backup-sync` verifies `use_upload_time = true` in the resolved sberdisk remote before syncing.
 - Overwrite safety (issue #5): the rclone backend now renames the old version aside before publishing the new one and trashes it only afterwards, restoring it on publish failure; a crashed update is recovered by the next Put. Deterministic fault-injection tests cover rollback and crash recovery.
 - Path validation (issue #6): `CleanPath` and `Rename` reject dot-dot segments and their lookalikes before cleaning (previously an exact `..` slipped through `Rename`).
 - `scripts/backup-sync` no longer stacks rclone `--tpslimit` on top of the backend request limiter (double limiter).
